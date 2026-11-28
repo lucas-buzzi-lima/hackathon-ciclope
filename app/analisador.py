@@ -1,0 +1,659 @@
+"""Motor de curadoria pedagógica, atualização de slides e blindagem anti-alucinação.
+
+Responsabilidade da Pessoa 1 (Arthur — Tasks 1.3 e 1.4).
+Toda chamada ao Gemini passa obrigatoriamente por `app/ia.py`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import uuid
+from typing import Any
+from urllib.parse import urlparse
+
+from google.genai import types
+from pydantic import BaseModel, Field
+
+from app import ia
+from app.acessibilidade import auditar_deck
+from app.extrator import SlideExtraido
+from app.schemas import (
+    AlertaAcessibilidade,
+    AlteracaoSugerida,
+    AnaliseResponse,
+    CoberturaPlano,
+    DeckAnalise,
+    Fonte,
+    ItemCoberturaPlano,
+    SlideAnalise,
+    SlideConteudo,
+)
+
+logger = logging.getLogger(__name__)
+
+_MAX_SLIDES_POR_LOTE = 8
+_MAX_TENTATIVAS_IA = 2
+_URL_RE = re.compile(r"https?://[^\s<>\"'\)\]]+", re.IGNORECASE)
+
+
+# --------------------------------------------------------------------------- schemas internos de resposta da IA
+
+
+class _SlideIASaida(BaseModel):
+    slide_id: str
+    status_analise: str = "ok"
+    titulo_sugerido: str
+    topicos_sugeridos: list[str] = Field(default_factory=list)
+    notas_sugeridas: str = ""
+    justificativa: str = ""
+    alteracoes: list[AlteracaoSugerida] = Field(default_factory=list)
+    fontes: list[Fonte] = Field(default_factory=list)
+    alts_imagens: dict[str, str] = Field(default_factory=dict)
+
+
+class _LoteIASaida(BaseModel):
+    resumo_parcial: str = ""
+    slides: list[_SlideIASaida] = Field(default_factory=list)
+
+
+class _NovoSlideIA(BaseModel):
+    unidade: str
+    topico: str
+    titulo: str
+    topicos: list[str] = Field(default_factory=list)
+    notas: str = ""
+    justificativa: str
+    referencias: list[Fonte] = Field(default_factory=list)
+
+
+class _CuradoriaPlanoIASaida(BaseModel):
+    itens: list[ItemCoberturaPlano] = Field(default_factory=list)
+    novos_slides: list[_NovoSlideIA] = Field(default_factory=list)
+
+
+# --------------------------------------------------------------------------- helpers de parsing e anti-alucinação
+
+
+def _normalizar_url(url: str | None) -> str:
+    if not url:
+        return ""
+    limpa = url.strip().rstrip(".,;)")
+    try:
+        parsed = urlparse(limpa)
+        if parsed.scheme in {"http", "https"} and parsed.netloc:
+            return limpa.rstrip("/")
+    except Exception:
+        pass
+    return ""
+
+
+def extrair_urls_texto(texto: str | None) -> set[str]:
+    """Extrai URLs explícitas presentes no Plano de Ensino."""
+    if not texto:
+        return set()
+    urls = {_normalizar_url(m.group(0)) for m in _URL_RE.finditer(texto)}
+    return {u for u in urls if u}
+
+
+def extrair_fontes_grounding(resposta: Any) -> dict[str, str]:
+    """Extrai mapa {url_normalizada: titulo} dos grounding_chunks reais do Vertex AI."""
+    fontes: dict[str, str] = {}
+    for cand in getattr(resposta, "candidates", None) or []:
+        meta = getattr(cand, "grounding_metadata", None)
+        if not meta:
+            continue
+        for chunk in getattr(meta, "grounding_chunks", None) or []:
+            web = getattr(chunk, "web", None)
+            if not web:
+                continue
+            uri = _normalizar_url(getattr(web, "uri", None))
+            titulo = (getattr(web, "title", None) or "").strip()
+            if uri:
+                fontes[uri] = titulo or uri
+    return fontes
+
+
+def _url_permitida(url_norm: str, urls_grounding: set[str], urls_plano: set[str]) -> bool:
+    if not url_norm:
+        return False
+    return url_norm in urls_grounding or url_norm in urls_plano
+
+
+def blindar_fontes(
+    fontes: list[Fonte],
+    urls_grounding: dict[str, str],
+    urls_plano: set[str],
+) -> list[Fonte]:
+    """Camada 2 (Whitelist): remove qualquer URL fabricada que não veio do grounding nem do plano."""
+    grounding_set = set(urls_grounding.keys())
+    blindadas: list[Fonte] = []
+
+    for f in fontes:
+        url_norm = _normalizar_url(f.url)
+        if f.tipo == "plano_ensino":
+            # Plano de ensino não precisa de URL externa; se tiver URL, valida também
+            url_valida = url_norm if _url_permitida(url_norm, grounding_set, urls_plano) else None
+            blindadas.append(
+                Fonte(
+                    titulo=f.titulo,
+                    url=url_valida,
+                    tipo="plano_ensino",
+                    trecho_evidencia=f.trecho_evidencia,
+                )
+            )
+        elif f.tipo == "web_verificada":
+            if _url_permitida(url_norm, grounding_set, urls_plano):
+                blindadas.append(
+                    Fonte(
+                        titulo=f.titulo or urls_grounding.get(url_norm, url_norm),
+                        url=url_norm,
+                        tipo="web_verificada",
+                        trecho_evidencia=f.trecho_evidencia,
+                    )
+                )
+            else:
+                # URL não veio do grounding real -> bloqueia e rebaixa para verificação manual
+                blindadas.append(
+                    Fonte(
+                        titulo=f"{f.titulo} (fonte externa não confirmada pelo buscador)",
+                        url=None,
+                        tipo="verificacao_manual",
+                        trecho_evidencia=f.trecho_evidencia,
+                    )
+                )
+        else:
+            blindadas.append(
+                Fonte(
+                    titulo=f.titulo,
+                    url=None,
+                    tipo="verificacao_manual",
+                    trecho_evidencia=f.trecho_evidencia,
+                )
+            )
+
+    return blindadas
+
+
+def blindar_alteracoes(
+    alteracoes: list[AlteracaoSugerida],
+    urls_grounding: dict[str, str],
+    urls_plano: set[str],
+) -> list[AlteracaoSugerida]:
+    """Aplica whitelist nas referências de cada alteração e sinaliza abstenção quando necessário."""
+    resultado: list[AlteracaoSugerida] = []
+    for alt in alteracoes:
+        refs = blindar_fontes(alt.referencias, urls_grounding, urls_plano)
+        tem_fonte_comprovada = any(r.tipo in {"web_verificada", "plano_ensino"} for r in refs)
+        if alt.categoria in {"desatualizado", "alinhamento_plano"} and not tem_fonte_comprovada:
+            verificada = False
+            if not refs:
+                refs = [
+                    Fonte(
+                        titulo="Sem fonte externa verificada automaticamente — recomenda-se conferência do professor",
+                        url=None,
+                        tipo="verificacao_manual",
+                    )
+                ]
+        else:
+            verificada = alt.verificada and (tem_fonte_comprovada or alt.categoria in {"acessibilidade", "clareza"})
+
+        resultado.append(
+            AlteracaoSugerida(
+                id=alt.id,
+                categoria=alt.categoria,
+                o_que_muda=alt.o_que_muda,
+                para_o_que_muda=alt.para_o_que_muda,
+                motivo=alt.motivo,
+                referencias=refs,
+                verificada=verificada,
+            )
+        )
+    return resultado
+
+
+def _extrair_json(texto: str) -> dict[str, Any]:
+    """Extrai objeto JSON mesmo se vier envolvido em bloco markdown ```json."""
+    limpo = texto.strip()
+    if limpo.startswith("```"):
+        limpo = re.sub(r"^```(?:json)?\s*", "", limpo, flags=re.IGNORECASE)
+        limpo = re.sub(r"\s*```$", "", limpo)
+    try:
+        return json.loads(limpo)
+    except json.JSONDecodeError:
+        inicio = limpo.find("{")
+        fim = limpo.rfind("}")
+        if inicio != -1 and fim != -1 and fim > inicio:
+            return json.loads(limpo[inicio : fim + 1])
+        raise
+
+
+def _chamar_gemini_com_grounding(
+    conteudo: Any,
+    *,
+    usar_grounding: bool = True,
+) -> tuple[str, dict[str, str]]:
+    """Chama `ia.cliente()` respeitando `ia.config` (rótulo participante) e limite de tentativas."""
+    cli = ia.cliente()
+    modelo = ia.MODELOS["texto"]
+
+    tentativas: list[dict[str, Any]] = []
+    if usar_grounding:
+        tentativas.append(
+            {
+                "tools": [types.Tool(google_search=types.GoogleSearch())],
+                "response_mime_type": "application/json",
+            }
+        )
+        tentativas.append(
+            {
+                "tools": [types.Tool(google_search=types.GoogleSearch())],
+            }
+        )
+    tentativas.append({"response_mime_type": "application/json"})
+
+    ultimo_erro: Exception | None = None
+    for opcoes in tentativas[:_MAX_TENTATIVAS_IA + (1 if usar_grounding else 0)]:
+        try:
+            resp = cli.models.generate_content(
+                model=modelo,
+                contents=conteudo,
+                config=ia.config(
+                    temperature=0.2,
+                    thinking_config=types.ThinkingConfig(thinking_level="LOW"),
+                    **opcoes,
+                ),
+            )
+            texto = ia.texto_da_resposta(resp)
+            if not texto.strip():
+                raise ValueError("Resposta vazia do Gemini.")
+            grounding = extrair_fontes_grounding(resp)
+            return texto, grounding
+        except Exception as exc:
+            ultimo_erro = exc
+            logger.warning("Tentativa Gemini (%s) falhou: %s", list(opcoes.keys()), exc)
+            continue
+
+    raise RuntimeError(f"Falha ao consultar Gemini após tentativas limitadas: {ultimo_erro}")
+
+
+# --------------------------------------------------------------------------- prompts
+
+
+def _montar_prompt_lote(
+    slides: list[SlideExtraido],
+    alertas_mapa: dict[str, list[AlertaAcessibilidade]],
+    plano_ensino: str | None,
+) -> list[Any]:
+    blocos_slides = []
+    partes: list[Any] = []
+
+    for s in slides:
+        alertas = [f"[{a.severidade}] {a.tipo}: {a.mensagem}" for a in alertas_mapa.get(s.id, [])]
+        imagens_info = [{"id": im.id, "alt_atual": im.alt} for im in s.imagens]
+        blocos_slides.append(
+            {
+                "slide_id": s.id,
+                "numero": s.numero,
+                "titulo": s.titulo,
+                "topicos": s.topicos,
+                "notas": s.notas,
+                "imagens": imagens_info,
+                "alertas_acessibilidade_detectados": alertas,
+            }
+        )
+        if s.origem == "pdf" and s.pagina_imagem_caminho:
+            try:
+                partes.append(ia.arquivo(s.pagina_imagem_caminho))
+            except Exception:
+                pass
+
+    plano_bloco = (
+        f"PLANO DE ENSINO VIGENTE:\n{plano_ensino[:8000]}"
+        if plano_ensino
+        else "PLANO DE ENSINO: Não enviado (faça curadoria de atualidade factual, clareza e acessibilidade)."
+    )
+
+    instrucao = f"""Você é um curador acadêmico sênior da PUCPR auxiliando um professor universitário a revisar e atualizar seus slides de aula.
+
+{plano_bloco}
+
+SLIDES DO DECK (JSON):
+{json.dumps(blocos_slides, ensure_ascii=False, indent=2)}
+
+REGRAS ESTRITAS (OBRIGATÓRIAS):
+1. Tom respeitoso, pedagógico, objetivo, em português do Brasil.
+2. NUNCA invente dados, estatísticas, leis, datas, autores ou URLs.
+   - Para afirmações factuais externas (leis, versões, estatísticas, normas), use a ferramenta de busca e cite APENAS URLs reais retornadas pela busca (`tipo: "web_verificada"`).
+   - Quando a referência vier do Plano de Ensino, use `tipo: "plano_ensino"`, `url: null` e preencha `trecho_evidencia` com o trecho literal.
+   - Se não encontrar fonte real verificável, NÃO invente: marque `tipo: "verificacao_manual"`, `url: null` e `verificada: false`.
+3. Para cada mudança sugerida no slide, crie um item em `alteracoes` explicando exatamente:
+   - `id`: identificador curto (ex: "alt-s1-1")
+   - `categoria`: "desatualizado" | "alinhamento_plano" | "acessibilidade" | "clareza"
+   - `o_que_muda`: trecho exato original ("De")
+   - `para_o_que_muda`: novo texto sugerido ("Para")
+   - `motivo`: por que mudar
+   - `referencias`: lista de fontes reais (`titulo`, `url`, `tipo`, `trecho_evidencia`)
+   - `verificada`: true/false
+4. `status_analise` deve ser um de: "ok", "desatualizado", "acessibilidade", "ambos".
+   Se houver alertas de acessibilidade detectados, simplifique os tópicos sugeridos (máximo 4-5 tópicos concisos, até 70 palavras no slide) e sugira `alts_imagens` para imagens com `alt_atual` vazio.
+
+Responda EXCLUSIVAMENTE em JSON válido no formato:
+{{
+  "resumo_parcial": "Resumo curto dos achados neste lote",
+  "slides": [
+    {{
+      "slide_id": "s1",
+      "status_analise": "ok|desatualizado|acessibilidade|ambos",
+      "titulo_sugerido": "...",
+      "topicos_sugeridos": ["..."],
+      "notas_sugeridas": "...",
+      "justificativa": "...",
+      "alteracoes": [...],
+      "fontes": [...],
+      "alts_imagens": {{"img-s1-1": "descrição acessível"}}
+    }}
+  ]
+}}"""
+
+    partes.append(instrucao)
+    return partes
+
+
+def _montar_prompt_curadoria_plano(
+    resumo_decks: list[dict[str, Any]],
+    plano_ensino: str,
+) -> str:
+    return f"""Você é um curador acadêmico da PUCPR auditando se o conjunto de apresentações enviado cobre TODO o Plano de Ensino vigente.
+
+PLANO DE ENSINO VIGENTE:
+{plano_ensino[:12000]}
+
+RESUMO DOS SLIDES ENVIADOS (POR DECK):
+{json.dumps(resumo_decks, ensure_ascii=False, indent=2)}
+
+TAREFA:
+1. Extraia os principais tópicos/unidades do Plano de Ensino (entre 3 e 10 itens representativos).
+2. Para cada item, classifique a cobertura nos slides enviados:
+   - `status`: "coberto" (bem atendido), "parcial" (existe mas está incompleto ou desatualizado), "ausente" (não aparece em nenhum slide).
+   - `slides_relacionados`: lista no formato ["deck-1:s2", ...] (vazia se ausente).
+   - `observacao`: explicação objetiva para o professor.
+3. Para itens "ausente" (até no máximo 3), crie um `novo_slide` sugerido com `titulo`, `topicos` (3 a 4 bullets concisos), `notas`, `justificativa` e `referencias` (citando o Plano de Ensino com `tipo: "plano_ensino"` e/ou fonte real da busca `tipo: "web_verificada"` — nunca invente URLs).
+
+Responda EXCLUSIVAMENTE em JSON válido no formato:
+{{
+  "itens": [
+    {{
+      "id": "plano-1",
+      "unidade": "Unidade X",
+      "topico": "...",
+      "status": "coberto|parcial|ausente",
+      "slides_relacionados": ["deck-1:s1"],
+      "observacao": "...",
+      "slide_sugerido_id": null
+    }}
+  ],
+  "novos_slides": [
+    {{
+      "unidade": "Unidade X",
+      "topico": "...",
+      "titulo": "...",
+      "topicos": ["..."],
+      "notas": "...",
+      "justificativa": "...",
+      "referencias": [{{"titulo": "...", "url": null, "tipo": "plano_ensino", "trecho_evidencia": "..."}}]
+    }}
+  ]
+}}"""
+
+
+# --------------------------------------------------------------------------- funções principais
+
+
+def _status_valido(status_ia: str, tem_alertas_acess: bool, alteracoes: list[AlteracaoSugerida]) -> str:
+    tem_desatualizado = any(a.categoria in {"desatualizado", "alinhamento_plano"} for a in alteracoes)
+    if tem_desatualizado and tem_alertas_acess:
+        return "ambos"
+    if tem_desatualizado or status_ia == "desatualizado":
+        return "desatualizado"
+    if tem_alertas_acess or status_ia == "acessibilidade":
+        return "acessibilidade"
+    return "ok"
+
+
+def analisar_deck(
+    nome_arquivo: str,
+    slides_extraidos: list[SlideExtraido],
+    plano_ensino: str | None = None,
+    deck_id: str = "deck-1",
+    *,
+    usar_grounding: bool = True,
+) -> DeckAnalise:
+    """Audita acessibilidade e analisa um deck completo via Gemini com blindagem anti-alucinação."""
+    alertas_mapa, score_antes = auditar_deck(slides_extraidos)
+    urls_plano = extrair_urls_texto(plano_ensino)
+
+    slides_analisados: list[SlideAnalise] = []
+    resumos_lotes: list[str] = []
+
+    for i in range(0, len(slides_extraidos), _MAX_SLIDES_POR_LOTE):
+        lote = slides_extraidos[i : i + _MAX_SLIDES_POR_LOTE]
+        prompt = _montar_prompt_lote(lote, alertas_mapa, plano_ensino)
+        texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
+        dados = _LoteIASaida.model_validate(_extrair_json(texto_resp))
+
+        if dados.resumo_parcial:
+            resumos_lotes.append(dados.resumo_parcial)
+
+        mapa_ia = {item.slide_id: item for item in dados.slides}
+
+        for s in lote:
+            item_ia = mapa_ia.get(s.id)
+            alertas_slide = alertas_mapa.get(s.id, [])
+            original = s.to_slide_conteudo()
+
+            if item_ia is None:
+                slides_analisados.append(
+                    SlideAnalise(
+                        id=s.id,
+                        numero=s.numero,
+                        eh_novo=False,
+                        status_analise="acessibilidade" if alertas_slide else "ok",
+                        original=original,
+                        sugerido=original.model_copy(deep=True),
+                        justificativa="Slide mantido sem alterações sugeridas pela IA.",
+                        alteracoes=[],
+                        alertas_acessibilidade=alertas_slide,
+                        fontes=[],
+                    )
+                )
+                continue
+
+            alts_blindadas = blindar_alteracoes(item_ia.alteracoes, urls_grounding, urls_plano)
+            fontes_blindadas = blindar_fontes(item_ia.fontes, urls_grounding, urls_plano)
+
+            imagens_sugeridas = []
+            for img in original.imagens:
+                novo_alt = item_ia.alts_imagens.get(img.id) or img.alt
+                imagens_sugeridas.append(img.model_copy(update={"alt": novo_alt}))
+
+            sugerido = SlideConteudo(
+                titulo=item_ia.titulo_sugerido or original.titulo,
+                topicos=item_ia.topicos_sugeridos or list(original.topicos),
+                notas=item_ia.notas_sugeridas or original.notas,
+                imagens=imagens_sugeridas,
+            )
+
+            status_final = _status_valido(item_ia.status_analise, bool(alertas_slide), alts_blindadas)
+
+            slides_analisados.append(
+                SlideAnalise(
+                    id=s.id,
+                    numero=s.numero,
+                    eh_novo=False,
+                    status_analise=status_final,  # type: ignore[arg-type]
+                    original=original,
+                    sugerido=sugerido,
+                    justificativa=item_ia.justificativa or "Análise concluída.",
+                    alteracoes=alts_blindadas,
+                    alertas_acessibilidade=alertas_slide,
+                    fontes=fontes_blindadas,
+                )
+            )
+
+    resumo_geral = " ".join(resumos_lotes).strip() or (
+        f"Analisados {len(slides_analisados)} slides com score inicial de acessibilidade {score_antes}/100."
+    )
+
+    return DeckAnalise(
+        deck_id=deck_id,
+        nome_arquivo=nome_arquivo,
+        resumo_geral=resumo_geral,
+        lacunas_plano=[],
+        score_acessibilidade_antes=score_antes,
+        slides=slides_analisados,
+    )
+
+
+def auditar_cobertura_plano(
+    decks: list[DeckAnalise],
+    plano_ensino: str,
+    *,
+    usar_grounding: bool = True,
+) -> CoberturaPlano:
+    """Cruza todos os decks com o Plano de Ensino, monta CoberturaPlano e injeta novos slides para lacunas."""
+    urls_plano = extrair_urls_texto(plano_ensino)
+    resumo_decks = [
+        {
+            "deck_id": d.deck_id,
+            "nome_arquivo": d.nome_arquivo,
+            "slides": [
+                {
+                    "id": s.id,
+                    "numero": s.numero,
+                    "titulo": s.sugerido.titulo,
+                    "topicos": s.sugerido.topicos[:5],
+                    "status": s.status_analise,
+                }
+                for s in d.slides
+                if not s.eh_novo
+            ],
+        }
+        for d in decks
+    ]
+
+    prompt = _montar_prompt_curadoria_plano(resumo_decks, plano_ensino)
+    texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
+    dados = _CuradoriaPlanoIASaida.model_validate(_extrair_json(texto_resp))
+
+    itens = list(dados.itens)
+    deck_alvo = decks[0] if decks else None
+    seq_novo = (len(deck_alvo.slides) + 1) if deck_alvo else 1
+
+    for idx_novo, ns in enumerate(dados.novos_slides, start=1):
+        if deck_alvo is None:
+            break
+        novo_id = f"s-novo-{idx_novo}"
+        refs_blindadas = blindar_fontes(ns.referencias, urls_grounding, urls_plano)
+        if not refs_blindadas:
+            refs_blindadas = [
+                Fonte(
+                    titulo=f"Plano de Ensino — {ns.unidade}",
+                    url=None,
+                    tipo="plano_ensino",
+                    trecho_evidencia=ns.topico,
+                )
+            ]
+
+        alt_nova = AlteracaoSugerida(
+            id=f"alt-{novo_id}",
+            categoria="alinhamento_plano",
+            o_que_muda="(Conteúdo ausente nos slides enviados)",
+            para_o_que_muda=f"Novo slide: {ns.titulo}",
+            motivo=ns.justificativa,
+            referencias=refs_blindadas,
+            verificada=True,
+        )
+
+        deck_alvo.slides.append(
+            SlideAnalise(
+                id=novo_id,
+                numero=seq_novo,
+                eh_novo=True,
+                status_analise="novo_slide",
+                original=None,
+                sugerido=SlideConteudo(
+                    titulo=ns.titulo,
+                    topicos=ns.topicos,
+                    notas=ns.notas,
+                    imagens=[],
+                ),
+                justificativa=ns.justificativa,
+                alteracoes=[alt_nova],
+                alertas_acessibilidade=[],
+                fontes=refs_blindadas,
+            )
+        )
+        deck_alvo.lacunas_plano.append(f"{ns.unidade}: {ns.topico}")
+        seq_novo += 1
+
+        # Vincula o novo slide ao item ausente correspondente
+        for item in itens:
+            if item.status == "ausente" and item.slide_sugerido_id is None:
+                if ns.topico.lower()[:20] in item.topico.lower() or item.unidade.lower() == ns.unidade.lower():
+                    item.slide_sugerido_id = novo_id
+                    break
+
+    total = len(itens)
+    cobertos = sum(1 for i in itens if i.status == "coberto")
+    parciais = sum(1 for i in itens if i.status == "parcial")
+    ausentes = sum(1 for i in itens if i.status == "ausente")
+    percentual = round(((cobertos + 0.5 * parciais) / total) * 100) if total > 0 else 100
+
+    return CoberturaPlano(
+        percentual_cobertura=percentual,
+        total_itens=total,
+        cobertos=cobertos,
+        parciais=parciais,
+        ausentes=ausentes,
+        itens=itens,
+    )
+
+
+def analisar_materiais(
+    decks_entrada: list[tuple[str, str, list[SlideExtraido]]],
+    plano_ensino: str | None = None,
+    sessao_id: str | None = None,
+    *,
+    usar_grounding: bool = True,
+) -> AnaliseResponse:
+    """Pipeline completo da Pessoa 1: analisa 1+ decks e audita cobertura contra o Plano de Ensino."""
+    sid = sessao_id or str(uuid.uuid4())[:8]
+    plano_limpo = plano_ensino.strip() if plano_ensino and plano_ensino.strip() else None
+
+    decks_analisados = [
+        analisar_deck(
+            nome_arquivo=nome,
+            slides_extraidos=slides,
+            plano_ensino=plano_limpo,
+            deck_id=deck_id,
+            usar_grounding=usar_grounding,
+        )
+        for deck_id, nome, slides in decks_entrada
+    ]
+
+    cobertura = None
+    if plano_limpo and decks_analisados:
+        cobertura = auditar_cobertura_plano(
+            decks_analisados,
+            plano_limpo,
+            usar_grounding=usar_grounding,
+        )
+
+    return AnaliseResponse(
+        sessao_id=sid,
+        tem_plano_ensino=bool(plano_limpo),
+        cobertura_plano=cobertura,
+        decks=decks_analisados,
+    )
