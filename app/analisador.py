@@ -11,7 +11,7 @@ import logging
 import re
 import uuid
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -29,6 +29,8 @@ from app.schemas import (
     ItemCoberturaPlano,
     SlideAnalise,
     SlideConteudo,
+    SolicitacaoAquisicaoRequest,
+    SolicitacaoAquisicaoResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -115,6 +117,12 @@ def extrair_fontes_grounding(resposta: Any) -> dict[str, str]:
     return fontes
 
 
+def gerar_url_busca_biblioteca(titulo: str) -> str:
+    """Gera link direto de consulta no catálogo da Biblioteca PUCPR."""
+    termo = quote_plus((titulo or "").strip()[:120])
+    return f"https://pergamum.pucpr.br/pergamum/biblioteca/index.php?termo={termo}"
+
+
 def _url_permitida(url_norm: str, urls_grounding: set[str], urls_plano: set[str]) -> bool:
     if not url_norm:
         return False
@@ -132,6 +140,7 @@ def blindar_fontes(
 
     for f in fontes:
         url_norm = _normalizar_url(f.url)
+        url_busca = f.url_busca_biblioteca or gerar_url_busca_biblioteca(f.titulo)
         if f.tipo == "plano_ensino":
             # Plano de ensino não precisa de URL externa; se tiver URL, valida também
             url_valida = url_norm if _url_permitida(url_norm, grounding_set, urls_plano) else None
@@ -141,6 +150,8 @@ def blindar_fontes(
                     url=url_valida,
                     tipo="plano_ensino",
                     trecho_evidencia=f.trecho_evidencia,
+                    status_biblioteca="plano_ensino",
+                    url_busca_biblioteca=url_busca,
                 )
             )
         elif f.tipo == "web_verificada":
@@ -151,6 +162,8 @@ def blindar_fontes(
                         url=url_norm,
                         tipo="web_verificada",
                         trecho_evidencia=f.trecho_evidencia,
+                        status_biblioteca=f.status_biblioteca,
+                        url_busca_biblioteca=url_busca,
                     )
                 )
             else:
@@ -161,6 +174,8 @@ def blindar_fontes(
                         url=None,
                         tipo="verificacao_manual",
                         trecho_evidencia=f.trecho_evidencia,
+                        status_biblioteca="pendente_conferencia",
+                        url_busca_biblioteca=url_busca,
                     )
                 )
         else:
@@ -170,6 +185,8 @@ def blindar_fontes(
                     url=None,
                     tipo="verificacao_manual",
                     trecho_evidencia=f.trecho_evidencia,
+                    status_biblioteca=f.status_biblioteca,
+                    url_busca_biblioteca=url_busca,
                 )
             )
 
@@ -656,4 +673,67 @@ def analisar_materiais(
         tem_plano_ensino=bool(plano_limpo),
         cobertura_plano=cobertura,
         decks=decks_analisados,
+    )
+
+
+class _AquisicaoIASaida(BaseModel):
+    onde_adquirir: str
+    url_aquisicao: str | None = None
+    justificativa_pedagogica: str
+
+
+def gerar_solicitacao_aquisicao(
+    req: SolicitacaoAquisicaoRequest,
+    *,
+    usar_grounding: bool = True,
+) -> SolicitacaoAquisicaoResponse:
+    """Gera ficha de solicitação de aquisição para a Biblioteca PUCPR com blindagem anti-alucinação."""
+    prompt = f"""Você está ajudando um professor da PUCPR a preencher uma solicitação de aquisição de obra/referência que não consta na Biblioteca da PUCPR.
+
+OBRA SOLICITADA: {req.titulo_obra}
+AUTOR / INSTITUIÇÃO: {req.autor_ou_instituicao or "Não informado"}
+UNIDADE DO PLANO DE ENSINO: {req.unidade_plano or "Não informada"}
+MOTIVO DE USO EM AULA: {req.motivo_uso_aula or "Atualização de material didático"}
+PLANO DE ENSINO (RESUMO): {req.plano_ensino_resumo[:2000] or "Não informado"}
+
+REGRAS ESTRITAS:
+1. Use a busca para encontrar onde adquirir/acessar oficialmente a obra (editora oficial, livraria acadêmica ou portal oficial).
+2. NUNCA invente ISBN, preço ou URL. Só preencha `url_aquisicao` com uma URL real retornada pela busca; se não encontrar, deixe `url_aquisicao: null` e indique em `onde_adquirir` para conferir diretamente no site da editora/livraria.
+3. Escreva `justificativa_pedagogica` clara, formal e direta (2 a 4 frases) explicando por que a obra é necessária para a disciplina e alinhada ao Plano de Ensino.
+
+Responda EXCLUSIVAMENTE em JSON:
+{{
+  "onde_adquirir": "...",
+  "url_aquisicao": "https://... ou null",
+  "justificativa_pedagogica": "..."
+}}"""
+
+    texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
+    dados = _AquisicaoIASaida.model_validate(_extrair_json(texto_resp))
+
+    url_norm = _normalizar_url(dados.url_aquisicao)
+    url_valida = url_norm if url_norm in urls_grounding else None
+    verificada = bool(url_valida)
+
+    onde = dados.onde_adquirir.strip()
+    if dados.url_aquisicao and not url_valida:
+        onde += " (URL externa não confirmada pelo buscador — conferir link oficial antes de enviar)"
+
+    texto_copiar = (
+        f"SOLICITAÇÃO DE AQUISIÇÃO — BIBLIOTECA PUCPR\n"
+        f"Obra: {req.titulo_obra}\n"
+        f"Autor/Instituição: {req.autor_ou_instituicao or 'A confirmar'}\n"
+        f"Unidade do Plano de Ensino: {req.unidade_plano or 'Conforme ementa vigente'}\n"
+        f"Onde adquirir: {onde}\n"
+        f"Link oficial: {url_valida or 'Conferir no site da editora'}\n\n"
+        f"Justificativa pedagógica:\n{dados.justificativa_pedagogica.strip()}"
+    )
+
+    return SolicitacaoAquisicaoResponse(
+        titulo_obra=req.titulo_obra,
+        onde_adquirir=onde,
+        url_aquisicao=url_valida,
+        justificativa_pedagogica=dados.justificativa_pedagogica.strip(),
+        verificada=verificada,
+        texto_pronto_copiar=texto_copiar,
     )
