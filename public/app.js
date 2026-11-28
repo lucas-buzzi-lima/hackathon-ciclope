@@ -290,6 +290,7 @@ function atualizarUIAuth() {
   const logado = Boolean(state.professor);
   $("header-prof-nome").textContent = logado ? state.professor.nome : "Visitante";
   $("btn-abrir-login").classList.toggle("hidden", logado);
+  $("btn-abrir-cadastro")?.classList.toggle("hidden", logado);
   $("btn-sair").classList.toggle("hidden", !logado);
   $("painel-turmas-convite").classList.toggle("hidden", logado);
   $("painel-turmas-logado").classList.toggle("hidden", !logado);
@@ -588,13 +589,13 @@ function goToStep(step) {
   document.querySelectorAll("[data-step-btn]").forEach((btn) => {
     const n = Number(btn.dataset.stepBtn);
     if (n === step) {
-      btn.className = "step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-semibold bg-puc-vinho text-white transition";
+      btn.className = "step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-semibold bg-white text-puc-vinho shadow-xs transition";
       btn.setAttribute("aria-current", "step");
     } else if (n < step) {
-      btn.className = "step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-medium text-emerald-800 hover:bg-emerald-50 transition";
+      btn.className = "step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-medium text-white/85 hover:bg-white/15 transition";
       btn.removeAttribute("aria-current");
     } else {
-      btn.className = "step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-medium text-puc-apoio hover:bg-zinc-100 transition";
+      btn.className = "step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-medium text-white/55 hover:text-white hover:bg-white/10 transition";
       btn.removeAttribute("aria-current");
     }
   });
@@ -2161,17 +2162,6 @@ function escapeAttr(str) {
 
 function setupModais() {
   const modalLogin = $("modal-login");
-  const abrirLogin = () => {
-    $("auth-erro").classList.add("hidden");
-    modalLogin.classList.remove("hidden");
-  };
-  $("btn-abrir-login").addEventListener("click", abrirLogin);
-  $("btn-abrir-login-inline").addEventListener("click", abrirLogin);
-  $("btn-fechar-modal-login").addEventListener("click", () => modalLogin.classList.add("hidden"));
-  modalLogin.addEventListener("click", (e) => {
-    if (e.target === modalLogin) modalLogin.classList.add("hidden");
-  });
-
   const setModoAuth = (modo) => {
     state.modoAuth = modo;
     $("campo-nome-cadastro").classList.toggle("hidden", modo !== "cadastro");
@@ -2179,6 +2169,18 @@ function setupModais() {
     $("tab-login").className = modo === "login" ? "flex-1 py-1.5 rounded-md bg-white text-puc-tinta shadow-xs" : "flex-1 py-1.5 rounded-md text-puc-apoio";
     $("tab-cadastro").className = modo === "cadastro" ? "flex-1 py-1.5 rounded-md bg-white text-puc-tinta shadow-xs" : "flex-1 py-1.5 rounded-md text-puc-apoio";
   };
+  const abrirAuth = (modo = "login") => {
+    setModoAuth(modo);
+    $("auth-erro").classList.add("hidden");
+    modalLogin.classList.remove("hidden");
+  };
+  $("btn-abrir-login").addEventListener("click", () => abrirAuth("login"));
+  $("btn-abrir-cadastro")?.addEventListener("click", () => abrirAuth("cadastro"));
+  $("btn-abrir-login-inline").addEventListener("click", () => abrirAuth("login"));
+  $("btn-fechar-modal-login").addEventListener("click", () => modalLogin.classList.add("hidden"));
+  modalLogin.addEventListener("click", (e) => {
+    if (e.target === modalLogin) modalLogin.classList.add("hidden");
+  });
   $("tab-login").addEventListener("click", () => setModoAuth("login"));
   $("tab-cadastro").addEventListener("click", () => setModoAuth("cadastro"));
 

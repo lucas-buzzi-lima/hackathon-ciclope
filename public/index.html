@@ -52,52 +52,50 @@
   </style>
 </head>
 <body class="min-h-screen flex flex-col antialiased">
-  <!-- Faixa Institucional PUCPR (maior, sem aperto — Item 1) -->
-  <div class="bg-puc-vinho text-white">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-      <div class="flex items-center gap-4 min-w-0">
-        <img src="/logo/pucpr_logo_branco.png" alt="PUCPR" class="h-9 w-auto object-contain shrink-0">
-        <span class="text-base font-medium text-white/95 truncate hidden sm:inline">Curadoria de Materiais Didáticos</span>
-      </div>
-      <div class="flex items-center gap-4 shrink-0">
-        <span id="header-prof-nome" class="text-base font-medium text-white/95 truncate max-w-[180px] sm:max-w-none">Visitante</span>
-        <button id="btn-abrir-login" type="button" class="px-4 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-sm font-semibold transition">
-          Entrar
-        </button>
-        <button id="btn-sair" type="button" class="hidden px-4 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-sm font-semibold transition">
-          Sair
-        </button>
+  <!-- Cabeçalho Único Institucional PUCPR -->
+  <header class="sticky top-0 z-30 shadow-sm">
+    <div class="bg-puc-vinho text-white">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 grid grid-cols-1 lg:grid-cols-3 items-center gap-3">
+        <!-- Esquerda: Logo maior + Curadoria de Materiais Didáticos -->
+        <div class="flex items-center gap-4 min-w-0 justify-between lg:justify-start">
+          <div class="flex items-center gap-4 min-w-0">
+            <img src="/logo/pucpr_logo_branco.png" alt="PUCPR" class="h-11 sm:h-12 w-auto object-contain shrink-0">
+            <div class="min-w-0">
+              <span class="text-sm sm:text-base font-semibold text-white truncate block">Curadoria de Materiais Didáticos</span>
+              <span id="badge-autosave" class="hidden text-xs text-emerald-200 font-medium block"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Meio: Páginas do site -->
+        <nav aria-label="Etapas do fluxo" class="flex items-center justify-center gap-1.5 text-sm overflow-x-auto max-w-full">
+          <button data-step-btn="1" aria-current="step" class="step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-semibold bg-white text-puc-vinho shadow-xs transition">
+            1. Enviar
+          </button>
+          <button data-step-btn="2" class="step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-medium text-white/55 hover:text-white hover:bg-white/10 transition">
+            2. Revisar
+          </button>
+          <button data-step-btn="3" class="step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-medium text-white/55 hover:text-white hover:bg-white/10 transition">
+            3. Exportar
+          </button>
+        </nav>
+
+        <!-- Direita: Conta + Entrar e Criar conta (deslogado) / Sair (logado) -->
+        <div class="flex items-center justify-end gap-2.5 shrink-0 text-sm">
+          <span id="header-prof-nome" class="font-medium text-white/95 truncate max-w-[140px] sm:max-w-[180px]">Visitante</span>
+          <button id="btn-abrir-login" type="button" class="px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 font-semibold text-white transition">
+            Entrar
+          </button>
+          <button id="btn-abrir-cadastro" type="button" class="px-3.5 py-1.5 rounded-lg bg-white text-puc-vinho hover:bg-puc-suave font-semibold transition">
+            Criar conta
+          </button>
+          <button id="btn-sair" type="button" class="hidden px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 font-semibold text-white transition">
+            Sair
+          </button>
+        </div>
       </div>
     </div>
-  </div>
-  <div class="h-0.5 bg-puc-ouro"></div>
-
-  <!-- Cabeçalho Principal (tamanho compacto anterior — Item 1) -->
-  <header class="header-glass border-b border-zinc-200 sticky top-0 z-30">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-4">
-      <div class="flex items-center gap-3">
-        <span class="font-editorial text-2xl font-bold tracking-tight text-puc-tinta">AtualizaAula</span>
-        <span id="badge-autosave" class="hidden text-sm text-emerald-700 font-medium"></span>
-      </div>
-
-      <nav aria-label="Etapas do fluxo" class="flex items-center gap-2 text-sm overflow-x-auto max-w-full">
-        <button data-step-btn="1" aria-current="step" class="step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-semibold bg-puc-vinho text-white transition">
-          1. Enviar
-        </button>
-        <button data-step-btn="2" class="step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-medium text-puc-apoio hover:bg-zinc-100 transition">
-          2. Revisar
-        </button>
-        <button data-step-btn="3" class="step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-medium text-puc-apoio hover:bg-zinc-100 transition">
-          3. Exportar
-        </button>
-      </nav>
-
-      <button id="btn-status-sistema" type="button"
-        class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium text-puc-tinta hover:bg-zinc-100 border border-zinc-200 transition">
-        <span id="dot-status-sistema" class="w-2 h-2 rounded-full bg-emerald-600"></span>
-        <span>Status</span>
-      </button>
-    </div>
+    <div class="h-0.5 bg-puc-ouro"></div>
   </header>
 
   <!-- Conteúdo Principal -->
@@ -109,13 +107,7 @@
 
     <!-- ==================== ETAPA 1: ENVIAR ==================== -->
     <section id="step-1" class="space-y-8">
-      <div class="prose-limit">
-        <h1 class="font-editorial text-3xl sm:text-4xl font-bold tracking-tight text-puc-tinta leading-tight">
-          Curadoria e atualização de slides com base no Plano de Ensino
-        </h1>
-      </div>
-
-      <!-- Barra de Turmas (Convite ou Logado) -->
+      <!-- Barra de Turmas (Convite) -->
       <div id="painel-turmas-convite" class="painel p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <p class="text-base font-semibold text-puc-tinta">Salve planos de ensino e revisões por matéria e turma</p>
         <div class="flex flex-wrap items-center gap-3 shrink-0">
@@ -129,6 +121,13 @@
         </div>
       </div>
 
+      <div class="prose-limit">
+        <h1 class="font-editorial text-3xl sm:text-4xl font-bold tracking-tight text-puc-tinta leading-tight">
+          Atualize seus slides pelo Plano de Ensino
+        </h1>
+      </div>
+
+      <!-- Barra de Turmas (Logado) -->
       <div id="painel-turmas-logado" class="hidden painel p-6 space-y-5">
         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <h2 class="font-editorial text-xl font-bold text-puc-tinta">Suas matérias e turmas</h2>
@@ -811,6 +810,13 @@
     </div>
   </div>
 
-  <script src="./app.js?v=9"></script>
+  <!-- Botão flutuante de Status na parte inferior direita -->
+  <button id="btn-status-sistema" type="button"
+    class="fixed bottom-4 right-4 z-40 inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-sm font-medium text-puc-tinta bg-white/95 hover:bg-white border border-zinc-200 shadow-md backdrop-blur-xs transition">
+    <span id="dot-status-sistema" class="w-2 h-2 rounded-full bg-emerald-600"></span>
+    <span>Status</span>
+  </button>
+
+  <script src="./app.js?v=10"></script>
 </body>
 </html>
