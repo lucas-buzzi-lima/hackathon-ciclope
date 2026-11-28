@@ -10,6 +10,8 @@ const state = {
   decisoes: {},
   // edições por chave `${deck_id}:${slide_id}` -> { titulo, topicos, notas }
   edicoes: {},
+  // solicitações de aquisição geradas por chave de referência
+  solicitacoesAquisicao: {},
   tema: "pucpr",
 };
 
@@ -380,24 +382,156 @@ function renderSlideAtual() {
         </div>
         <p class="text-xs text-slate-700"><strong>Motivo:</strong> ${escapeHtml(alt.motivo)}</p>
         ${alt.referencias && alt.referencias.length ? `
-          <div class="text-xs space-y-1 pt-1">
-            <span class="font-semibold text-slate-600">Referências:</span>
-            ${alt.referencias.map((ref) => `
-              <div class="flex flex-wrap items-center gap-1.5 text-slate-700">
-                <span class="px-1.5 py-0.5 rounded bg-slate-200 text-[10px] font-semibold">${escapeHtml(ref.tipo)}</span>
-                ${ref.url
-                  ? `<a href="${escapeHtml(ref.url)}" target="_blank" rel="noopener noreferrer" class="text-pucpr-maroon underline hover:text-pucpr-dark">${escapeHtml(ref.titulo)}</a>`
-                  : `<span>${escapeHtml(ref.titulo)}</span>`
-                }
-                ${ref.trecho_evidencia ? `<span class="text-slate-500 italic">— "${escapeHtml(ref.trecho_evidencia)}"</span>` : ""}
-              </div>
-            `).join("")}
+          <div class="text-xs space-y-2 pt-2 border-t border-slate-200/70">
+            <span class="font-semibold text-slate-600 block">Referências &amp; Biblioteca PUCPR:</span>
+            ${alt.referencias.map((ref, refIdx) => renderReferenciaCard(ref, alt.id, refIdx, alt.motivo)).join("")}
           </div>
         ` : ""}
       </div>
     `).join("");
   }
 }
+
+function getStatusBiblioteca(ref) {
+  if (ref.status_biblioteca) return ref.status_biblioteca;
+  return ref.tipo === "plano_ensino" ? "plano_ensino" : "pendente_conferencia";
+}
+
+function getUrlBuscaBiblioteca(ref) {
+  if (ref.url_busca_biblioteca) return ref.url_busca_biblioteca;
+  const q = encodeURIComponent(ref.titulo || "");
+  return `https://pergamum.pucpr.br/acervo?termo=${q}`;
+}
+
+function renderReferenciaCard(ref, altId, refIdx, motivoUso) {
+  const status = getStatusBiblioteca(ref);
+  const urlBusca = getUrlBuscaBiblioteca(ref);
+  const refKey = `${altId}:${refIdx}`;
+
+  let seloHtml = "";
+  if (status === "plano_ensino") {
+    seloHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">Na Bibliografia do Plano</span>`;
+  } else if (status === "no_acervo") {
+    seloHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">✓ Consta no acervo</span>`;
+  } else if (status === "solicitar_aquisicao") {
+    seloHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">Aquisição solicitada</span>`;
+  } else {
+    seloHtml = `<a href="${escapeHtml(urlBusca)}" target="_blank" rel="noopener noreferrer" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition">Conferir na Biblioteca PUCPR ↗</a>`;
+  }
+
+  const botoesHtml = status !== "plano_ensino" ? `
+    <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+      <button type="button" onclick="marcarNoAcervo('${escapeAttr(altId)}', ${refIdx})"
+        class="px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${status === "no_acervo" ? "bg-emerald-600 text-white border-emerald-600" : "bg-white hover:bg-emerald-50 text-emerald-700 border-emerald-200"}">
+        Consta no acervo
+      </button>
+      <button type="button" onclick="solicitarAquisicao('${escapeAttr(altId)}', ${refIdx})"
+        class="px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${status === "solicitar_aquisicao" ? "bg-pucpr-maroon text-white border-pucpr-maroon" : "bg-white hover:bg-pucpr-light text-pucpr-maroon border-pucpr-maroon/30"}">
+        Não consta → Solicitar aquisição
+      </button>
+    </div>
+  ` : "";
+
+  return `
+    <div class="rounded-lg bg-white border border-slate-200 p-2.5 space-y-1">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-1.5 text-slate-700">
+          <span class="px-1.5 py-0.5 rounded bg-slate-200 text-[10px] font-semibold">${escapeHtml(ref.tipo)}</span>
+          ${ref.url
+            ? `<a href="${escapeHtml(ref.url)}" target="_blank" rel="noopener noreferrer" class="text-pucpr-maroon font-medium underline hover:text-pucpr-dark">${escapeHtml(ref.titulo)}</a>`
+            : `<span class="font-medium">${escapeHtml(ref.titulo)}</span>`
+          }
+        </div>
+        ${seloHtml}
+      </div>
+      ${ref.trecho_evidencia ? `<p class="text-[11px] text-slate-500 italic">"${escapeHtml(ref.trecho_evidencia)}"</p>` : ""}
+      ${botoesHtml}
+    </div>
+  `;
+}
+
+function encontrarReferenciaNoSlideAtual(altId, refIdx) {
+  const slide = currentSlide();
+  if (!slide) return null;
+  const alt = (slide.alteracoes || []).find((a) => a.id === altId);
+  if (!alt || !alt.referencias || !alt.referencias[refIdx]) return null;
+  return { alt, ref: alt.referencias[refIdx] };
+}
+
+window.marcarNoAcervo = function (altId, refIdx) {
+  const found = encontrarReferenciaNoSlideAtual(altId, refIdx);
+  if (!found) return;
+  found.ref.status_biblioteca = "no_acervo";
+  renderSlideAtual();
+};
+
+function abrirModalAquisicao(loading, dados) {
+  const modal = $("modal-aquisicao");
+  modal.classList.remove("hidden");
+  $("modal-aq-loading").classList.toggle("hidden", !loading);
+  $("modal-aq-conteudo").classList.toggle("hidden", loading);
+
+  if (!loading && dados) {
+    $("modal-aq-titulo").textContent = `Solicitação de Aquisição — ${dados.titulo_obra}`;
+    $("modal-aq-onde").textContent = dados.onde_adquirir || "Conferir diretamente com a editora.";
+    $("modal-aq-verificada").textContent = dados.verificada ? "✓ Link verificado" : "⚠ verificacao_manual";
+    $("modal-aq-verificada").className = dados.verificada
+      ? "text-xs font-semibold text-emerald-700"
+      : "text-xs font-semibold text-amber-700";
+
+    const linkEl = $("modal-aq-link");
+    if (dados.url_aquisicao) {
+      linkEl.href = dados.url_aquisicao;
+      linkEl.textContent = dados.url_aquisicao;
+      linkEl.classList.remove("hidden");
+    } else {
+      linkEl.classList.add("hidden");
+    }
+
+    $("modal-aq-justificativa").textContent = dados.justificativa_pedagogica || "";
+    $("modal-aq-texto-copiar").value = dados.texto_pronto_copiar || "";
+    $("btn-copiar-aquisicao").textContent = "Copiar solicitação";
+  }
+}
+
+window.solicitarAquisicao = async function (altId, refIdx) {
+  const found = encontrarReferenciaNoSlideAtual(altId, refIdx);
+  const deck = currentDeck();
+  const slide = currentSlide();
+  if (!found || !deck || !slide) return;
+
+  const { alt, ref } = found;
+  const cacheKey = `${deck.deck_id}:${slide.id}:${altId}:${refIdx}`;
+  if (state.solicitacoesAquisicao[cacheKey]) {
+    abrirModalAquisicao(false, state.solicitacoesAquisicao[cacheKey]);
+    return;
+  }
+
+  abrirModalAquisicao(true, null);
+  try {
+    const res = await fetch("/api/biblioteca/solicitar-aquisicao", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        titulo_obra: ref.titulo,
+        autor_ou_instituicao: "",
+        unidade_plano: slide.sugerido.titulo || "",
+        motivo_uso_aula: alt.motivo || slide.justificativa || "",
+        plano_ensino_resumo: deck.resumo_geral || "",
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Falha ao gerar solicitação de aquisição.");
+
+    ref.status_biblioteca = "solicitar_aquisicao";
+    state.solicitacoesAquisicao[cacheKey] = data;
+    renderSlideAtual();
+    abrirModalAquisicao(false, data);
+  } catch (err) {
+    $("modal-aquisicao").classList.add("hidden");
+    showAlert(`Erro ao solicitar aquisição: ${err.message}`, "error");
+  }
+};
 
 function setupStep2() {
   $("select-deck").addEventListener("change", (e) => {
@@ -622,6 +756,32 @@ function escapeHtml(str) {
     .replace(/"/g, "&quot;");
 }
 
+function escapeAttr(str) {
+  return String(str ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+}
+
+function setupModalAquisicao() {
+  const modal = $("modal-aquisicao");
+  $("btn-fechar-modal-aq").addEventListener("click", () => modal.classList.add("hidden"));
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) modal.classList.add("hidden");
+  });
+  $("btn-copiar-aquisicao").addEventListener("click", async () => {
+    const texto = $("modal-aq-texto-copiar").value;
+    try {
+      await navigator.clipboard.writeText(texto);
+      $("btn-copiar-aquisicao").textContent = "Copiado!";
+      setTimeout(() => {
+        $("btn-copiar-aquisicao").textContent = "Copiar solicitação";
+      }, 2000);
+    } catch {
+      $("modal-aq-texto-copiar").select();
+      document.execCommand("copy");
+      $("btn-copiar-aquisicao").textContent = "Copiado!";
+    }
+  });
+}
+
 // ==================== BOOT ====================
 document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-step-btn]").forEach((btn) => {
@@ -630,5 +790,6 @@ document.addEventListener("DOMContentLoaded", () => {
   setupStep1();
   setupStep2();
   setupStep3();
+  setupModalAquisicao();
   goToStep(1);
 });

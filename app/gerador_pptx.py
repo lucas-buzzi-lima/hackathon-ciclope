@@ -59,6 +59,10 @@ def _adicionar_capa(prs: Presentation, titulo: str, subtitulo: str, tema: TemaSl
 
 def _formatar_notas(slide_dados: dict) -> str:
     linhas: list[str] = []
+    notas = (slide_dados.get("notas") or "").strip()
+    if notas:
+        linhas.append(notas)
+
     motivo = (slide_dados.get("motivo") or "").strip()
     if motivo:
         linhas.append(f"Motivo da atualização: {motivo}")
@@ -66,7 +70,7 @@ def _formatar_notas(slide_dados: dict) -> str:
     if slide_dados.get("verificacao_manual"):
         linhas.append("Atenção: este conteúdo requer verificação manual pelo professor.")
 
-    referencias = slide_dados.get("referencias") or []
+    referencias = slide_dados.get("referencias") or slide_dados.get("fontes") or []
     if referencias:
         linhas.append("Referências:")
         for ref in referencias:
@@ -173,7 +177,8 @@ def gerar_pptx_bytes(
 
     _adicionar_capa(prs, titulo_apresentacao, subtitulo_apresentacao, tema)
 
-    for idx, slide_dados in enumerate(slides, start=1):
+    slides_ativos = [s for s in slides if s.get("decisao") != "descartado"]
+    for idx, slide_dados in enumerate(slides_ativos, start=1):
         _adicionar_slide_conteudo(prs, idx, slide_dados, tema)
 
     buffer = BytesIO()

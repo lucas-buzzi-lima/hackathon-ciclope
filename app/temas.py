@@ -79,11 +79,15 @@ TEMAS: dict[str, TemaSlide] = {
 }
 
 TEMA_PADRAO = "academico_pucpr"
+_ALIASES_TEMA = {
+    "pucpr": "academico_pucpr",
+}
 
 
 def obter_tema(tema_id: str | None = None) -> TemaSlide:
     """Retorna o tema solicitado ou o tema padrão se nenhum for informado."""
     chave = (tema_id or TEMA_PADRAO).strip().lower()
+    chave = _ALIASES_TEMA.get(chave, chave)
     if chave not in TEMAS:
         disponiveis = ", ".join(TEMAS.keys())
         raise ValueError(f"Tema inválido: '{tema_id}'. Opções: {disponiveis}")
