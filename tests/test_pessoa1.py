@@ -416,3 +416,34 @@ def test_analisar_materiais_pipeline_completo_mockado(monkeypatch):
     assert s_novo.eh_novo is True
     assert s_novo.status_analise == "novo_slide"
     assert resp.cobertura_plano.itens[1].slide_sugerido_id == s_novo.id
+
+
+from app.schemas import SolicitacaoAquisicaoRequest
+
+
+def test_gerar_solicitacao_aquisicao_bloqueia_url_inventada(monkeypatch):
+    def fake_gemini_aquisicao(conteudo, *, usar_grounding=True):
+        return (
+            json.dumps(
+                {
+                    "onde_adquirir": "Editora Oficial / Livraria Acadêmica",
+                    "url_aquisicao": "https://loja-inventada.invalid/livro",
+                    "justificativa_pedagogica": "Obra essencial para cobrir a Unidade 3 do Plano de Ensino sobre Governança de IA.",
+                }
+            ),
+            {},  # grounding vazio -> URL inventada deve ser removida
+        )
+
+    monkeypatch.setattr(analisador, "_chamar_gemini_com_grounding", fake_gemini_aquisicao)
+
+    req = SolicitacaoAquisicaoRequest(
+        titulo_obra="Governança de IA na Prática",
+        autor_ou_instituicao="Autor Exemplo",
+        unidade_plano="Unidade 3",
+    )
+    resp = analisador.gerar_solicitacao_aquisicao(req)
+    assert resp.url_aquisicao is None
+    assert resp.verificada is False
+    assert "não confirmada" in resp.onde_adquirir
+    assert "SOLICITAÇÃO DE AQUISIÇÃO — BIBLIOTECA PUCPR" in resp.texto_pronto_copiar
+    assert "pergamum.pucpr.br" in analisador.gerar_url_busca_biblioteca(req.titulo_obra)
