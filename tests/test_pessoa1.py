@@ -446,4 +446,4 @@ def test_gerar_solicitacao_aquisicao_bloqueia_url_inventada(monkeypatch):
     assert resp.verificada is False
     assert "não confirmada" in resp.onde_adquirir
     assert "SOLICITAÇÃO DE AQUISIÇÃO — BIBLIOTECA PUCPR" in resp.texto_pronto_copiar
-    assert "pergamum.pucpr.br" in analisador.gerar_url_busca_biblioteca(req.titulo_obra)
+    assert "pergamum-biblioteca.pucpr.br" in (analisador.gerar_url_busca_biblioteca(req.titulo_obra) or "")

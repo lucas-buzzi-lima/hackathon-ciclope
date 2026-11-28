@@ -5,17 +5,26 @@ uv run uvicorn app.server:app --reload --port 8000
 
 from __future__ import annotations
 
+import io
 import json
-import tempfile
+import threading
+import time
+import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+import pymupdf
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pptx import Presentation
 from pydantic import BaseModel
 
-from app import analisador, extrator, ia, ilustrador
-from app.gerador_pptx import gerar_pptx_bytes
+from app import analisador, db, extrator, ia, ilustrador
+from app.gerador_pptx import (
+    atualizar_pptx_preservando_design_bytes,
+    gerar_pptx_bytes,
+    gerar_pptx_pdf_preservando_fundo_bytes,
+)
 from app.relatorio import gerar_relatorio_html, gerar_relatorio_markdown
 from app.schemas import (
     AnaliseResponse,
@@ -26,16 +35,34 @@ from app.schemas import (
     SlideExportacao,
     SolicitacaoAquisicaoRequest,
     SolicitacaoAquisicaoResponse,
+    VerificarLayoutRequest,
+    VerificarLayoutResponse,
 )
 from app.temas import TEMA_PADRAO, listar_temas
+from app.verificador_layout import verificar_transbordo_slide
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PUBLIC = BASE_DIR / "public"
 SAIDA_DIR = BASE_DIR / "saida"
+LOGO_DIR = BASE_DIR / "logo"
 EXEMPLO_JSON = BASE_DIR / "exemplos" / "resposta_exemplo.json"
 SAIDA_DIR.mkdir(parents=True, exist_ok=True)
+db.inicializar_db()
 
 app = FastAPI(title="AtualizaAula — Hackathon IA PUCPR")
+
+
+# --------------------------------------------------------------------------- auth helper
+
+
+def _obter_professor_atual(authorization: str | None = Header(default=None)) -> dict:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(401, "Faça login para acessar suas turmas e revisões salvas.")
+    token = authorization.split(" ", 1)[1].strip()
+    prof = db.obter_professor_por_token(token)
+    if not prof:
+        raise HTTPException(401, "Sessão expirada. Faça login novamente.")
+    return prof
 
 
 # --------------------------------------------------------------------------- adaptadores de contrato
@@ -63,6 +90,17 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
                 verificacao_manual = True
 
     imagem_local = ilustrador.resolver_caminho_ilustracao(slide.ilustracao_url)
+    alt_final = slide.ilustracao_alt or ""
+    if not imagem_local and slide.imagens_originais:
+        for img in slide.imagens_originais:
+            cand = ilustrador.resolver_caminho_ilustracao(img.url) or (
+                Path(img.caminho) if img.caminho and Path(img.caminho).is_file() else None
+            )
+            if cand and cand.is_file():
+                imagem_local = cand
+                if not alt_final:
+                    alt_final = img.alt or ""
+                break
 
     return {
         "id": slide.id,
@@ -74,7 +112,9 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
         "verificacao_manual": verificacao_manual,
         "referencias": referencias,
         "imagem_path": str(imagem_local) if imagem_local else None,
-        "alt_text": slide.ilustracao_alt or "",
+        "alt_text": alt_final,
+        "tamanho_titulo_pt": slide.tamanho_titulo_pt,
+        "tamanho_corpo_pt": slide.tamanho_corpo_pt,
     }
 
 
@@ -147,6 +187,29 @@ def obter_exemplo():
 # --------------------------------------------------------------------------- análise (Fatia 1)
 
 
+@app.get("/api/status-sistema")
+def status_sistema():
+    """Retorna o status operacional de todas as partes do projeto."""
+    conta_ok = True
+    conta_info = {}
+    try:
+        conta_info = {"conta": ia.conta(), "projeto": ia.projeto(), "rotulos": ia.rotulos()}
+    except Exception as exc:
+        conta_ok = False
+        conta_info = {"erro": str(exc)}
+
+    modulos = [
+        {"nome": "Conta Google & Rótulo", "status": "ativo" if conta_ok else "pendente", "detalhe": conta_info.get("conta") or conta_info.get("erro", "")},
+        {"nome": "Extrator PPTX / PDF / Plano", "status": "ativo", "detalhe": "python-pptx · PyMuPDF · python-docx"},
+        {"nome": "Auditoria WCAG AA", "status": "ativo", "detalhe": "Fonte, contraste, densidade e alt-text"},
+        {"nome": "Curadoria & Anti-Alucinação", "status": "ativo" if conta_ok else "pendente", "detalhe": ia.MODELOS["texto"]},
+        {"nome": "Ilustração sob Demanda", "status": "ativo" if conta_ok else "pendente", "detalhe": ia.MODELOS["imagem"]},
+        {"nome": "Gerador PPTX & Relatório", "status": "ativo", "detalhe": "3 temas modernos + preservação de design"},
+        {"nome": "Biblioteca PUCPR", "status": "ativo", "detalhe": "Conferência Pergamum + Ficha de Aquisição"},
+    ]
+    return {"ok": conta_ok, "conta": conta_info, "modulos": modulos}
+
+
 @app.post("/api/analisar", response_model=AnaliseResponse)
 async def analisar(
     decks: list[UploadFile] = File(...),
@@ -157,40 +220,57 @@ async def analisar(
     if not decks:
         raise HTTPException(400, "Envie pelo menos 1 arquivo PPTX ou PDF.")
 
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp_dir = Path(tmp)
-        plano_str: str | None = None
+    sessao_id = str(uuid.uuid4())[:8]
+    sessao_dir = SAIDA_DIR / "sessoes" / sessao_id
+    sessao_dir.mkdir(parents=True, exist_ok=True)
+    plano_str: str | None = None
 
-        if plano_arquivo and plano_arquivo.filename:
-            plano_path = tmp_dir / f"plano_{Path(plano_arquivo.filename).name}"
-            plano_path.write_bytes(await plano_arquivo.read())
-            try:
-                plano_str = extrator.extrair_plano_ensino(
-                    caminho=plano_path, texto_colado=plano_texto
-                )
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from exc
-        elif plano_texto and plano_texto.strip():
-            plano_str = extrator.extrair_plano_ensino(texto_colado=plano_texto)
-
-        decks_entrada: list[tuple[str, str, list[extrator.SlideExtraido]]] = []
-        for idx, upload in enumerate(decks, start=1):
-            nome = Path(upload.filename or f"deck_{idx}.pptx").name
-            destino = tmp_dir / f"deck_{idx}_{nome}"
-            destino.write_bytes(await upload.read())
-            try:
-                slides_extraidos = extrator.extrair_slides(destino)
-            except ValueError as exc:
-                raise HTTPException(400, f"Erro ao ler '{nome}': {exc}") from exc
-            decks_entrada.append((f"deck-{idx}", nome, slides_extraidos))
-
+    if plano_arquivo and plano_arquivo.filename:
+        plano_path = sessao_dir / f"plano_{Path(plano_arquivo.filename).name}"
+        plano_path.write_bytes(await plano_arquivo.read())
         try:
-            return analisador.analisar_materiais(
-                decks_entrada=decks_entrada,
-                plano_ensino=plano_str,
+            plano_str = extrator.extrair_plano_ensino(
+                caminho=plano_path, texto_colado=plano_texto
             )
-        except Exception as exc:
-            raise HTTPException(500, f"Falha durante a análise: {exc}") from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    elif plano_texto and plano_texto.strip():
+        plano_str = extrator.extrair_plano_ensino(texto_colado=plano_texto)
+
+    decks_entrada: list[tuple[str, str, list[extrator.SlideExtraido]]] = []
+    for idx, upload in enumerate(decks, start=1):
+        deck_id = f"deck-{idx}"
+        nome = Path(upload.filename or f"deck_{idx}.pptx").name
+        ext = Path(nome).suffix.lower() or ".pptx"
+        destino = sessao_dir / f"original_{deck_id}{ext}"
+        destino.write_bytes(await upload.read())
+        pasta_imgs = sessao_dir / f"imgs_{deck_id}"
+        try:
+            slides_extraidos = extrator.extrair_slides(destino, pasta_imagens=pasta_imgs)
+        except ValueError as exc:
+            raise HTTPException(400, f"Erro ao ler '{nome}': {exc}") from exc
+        decks_entrada.append((deck_id, nome, slides_extraidos))
+
+    try:
+        resp = analisador.analisar_materiais(
+            decks_entrada=decks_entrada,
+            plano_ensino=plano_str,
+            sessao_id=sessao_id,
+        )
+        # Preenche URL pública das imagens extraídas para exibição e exportação
+        for deck in resp.decks:
+            for slide in deck.slides:
+                for lst in (
+                    slide.original.imagens if slide.original else [],
+                    slide.sugerido.imagens,
+                ):
+                    for img in lst:
+                        if img.caminho:
+                            rel = Path(img.caminho).resolve().relative_to(SAIDA_DIR.resolve())
+                            img.url = "/saida/" + rel.as_posix()
+        return resp
+    except Exception as exc:
+        raise HTTPException(500, f"Falha durante a análise: {exc}") from exc
 
 
 # --------------------------------------------------------------------------- temas & exportação (Fatia 3)
@@ -208,12 +288,25 @@ def exportar_pptx_contrato(req: ExportarRequest):
     try:
         slides_dicts = [_slide_exportacao_para_pptx_dict(s) for s in req.slides]
         titulo_capa = Path(req.nome_arquivo).stem.replace("_", " ")
-        conteudo = gerar_pptx_bytes(
-            slides=slides_dicts,
-            tema_id=req.tema,
-            titulo_apresentacao=titulo_capa or "Apresentação Atualizada",
-            subtitulo_apresentacao="Atualizada com AtualizaAula · PUCPR",
-        )
+        sessao_dir = SAIDA_DIR / "sessoes" / req.sessao_id
+        orig_pptx = sessao_dir / f"original_{req.deck_id}.pptx"
+        orig_pdf = sessao_dir / f"original_{req.deck_id}.pdf"
+
+        if req.preservar_design and orig_pptx.is_file():
+            conteudo = atualizar_pptx_preservando_design_bytes(orig_pptx, slides_dicts)
+        elif req.preservar_design and orig_pdf.is_file():
+            conteudo = gerar_pptx_pdf_preservando_fundo_bytes(orig_pdf, slides_dicts, tema_id=req.tema)
+        else:
+            conteudo = gerar_pptx_bytes(
+                slides=slides_dicts,
+                tema_id=req.tema,
+                titulo_apresentacao=titulo_capa or "Apresentação Atualizada",
+                subtitulo_apresentacao="Atualizada com AtualizaAula · PUCPR",
+                nome_materia=req.nome_materia,
+                nome_professor=req.nome_professor,
+                turma_codigo=req.turma_codigo,
+                incluir_slide_referencias=req.incluir_slide_referencias,
+            )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -312,6 +405,30 @@ def ilustrar_slide(req: IlustrarRequest):
         raise HTTPException(500, f"Falha ao gerar ilustração: {exc}") from exc
 
 
+@app.post("/api/upload-imagem", response_model=IlustrarResponse)
+async def upload_imagem_slide(
+    sessao_id: str = Form(...),
+    slide_id: str = Form(...),
+    alt_text: str = Form(default=""),
+    imagem: UploadFile = File(...),
+):
+    """Permite ao professor enviar uma imagem própria para inserir no slide."""
+    ext = Path(imagem.filename or "img.png").suffix.lower()
+    if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+        raise HTTPException(400, "Formato inválido. Envie PNG, JPG ou WEBP.")
+    pasta = SAIDA_DIR / "sessoes" / sessao_id
+    pasta.mkdir(parents=True, exist_ok=True)
+    nome = f"custom_{slide_id}_{uuid.uuid4().hex[:6]}{ext}"
+    destino = pasta / nome
+    destino.write_bytes(await imagem.read())
+    url = f"/saida/sessoes/{sessao_id}/{nome}"
+    return IlustrarResponse(
+        slide_id=slide_id,
+        ilustracao_url=url,
+        ilustracao_alt=alt_text.strip() or f"Imagem inserida pelo professor para o slide {slide_id}",
+    )
+
+
 # --------------------------------------------------------------------------- biblioteca PUCPR
 
 
@@ -319,6 +436,405 @@ def ilustrar_slide(req: IlustrarRequest):
 def solicitar_aquisicao_biblioteca(req: SolicitacaoAquisicaoRequest):
     """Gera uma solicitação de aquisição para a biblioteca da PUCPR."""
     return analisador.gerar_solicitacao_aquisicao(req)
+
+
+# --------------------------------------------------------------------------- autenticação, turmas e revisões (SQLite)
+
+
+class AuthRegisterIn(BaseModel):
+    nome: str
+    email: str
+    senha: str
+
+
+class AuthLoginIn(BaseModel):
+    email: str
+    senha: str
+
+
+@app.post("/api/auth/registrar")
+def registrar_professor(req: AuthRegisterIn):
+    if len(req.nome.strip()) < 2 or "@" not in req.email or len(req.senha) < 4:
+        raise HTTPException(400, "Informe nome válido, e-mail e senha com pelo menos 4 caracteres.")
+    try:
+        prof = db.criar_professor(req.nome, req.email, req.senha)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    token = db.criar_token_sessao(prof["id"])
+    return {"token": token, "professor": prof}
+
+
+@app.post("/api/auth/login")
+def login_professor(req: AuthLoginIn):
+    prof = db.autenticar_professor(req.email, req.senha)
+    if not prof:
+        raise HTTPException(401, "E-mail ou senha incorretos.")
+    token = db.criar_token_sessao(prof["id"])
+    return {"token": token, "professor": prof}
+
+
+@app.post("/api/auth/demo")
+def login_demo():
+    prof = db.autenticar_professor("prof.demo@pucpr.edu.br", "pucpr2026")
+    if not prof:
+        db.inicializar_db()
+        prof = db.autenticar_professor("prof.demo@pucpr.edu.br", "pucpr2026")
+    token = db.criar_token_sessao(prof["id"])
+    return {"token": token, "professor": prof}
+
+
+@app.post("/api/auth/logout")
+def logout_professor(authorization: str | None = Header(default=None)):
+    if authorization and authorization.lower().startswith("bearer "):
+        db.remover_token_sessao(authorization.split(" ", 1)[1].strip())
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+def me_professor(prof: dict = Depends(_obter_professor_atual)):
+    return {"professor": prof}
+
+
+class TurmaCreateIn(BaseModel):
+    materia: str
+    codigo_turma: str = ""
+    semestre: str = "2026/1"
+    plano_ensino_texto: str = ""
+    plano_ensino_nome: str = ""
+
+
+@app.get("/api/turmas")
+def listar_turmas_prof(prof: dict = Depends(_obter_professor_atual)):
+    return {"turmas": db.listar_turmas(prof["id"])}
+
+
+@app.post("/api/turmas")
+def criar_turma_prof(req: TurmaCreateIn, prof: dict = Depends(_obter_professor_atual)):
+    if not req.materia.strip():
+        raise HTTPException(400, "Informe o nome da matéria.")
+    biblio = extrator.extrair_bibliografia_plano(req.plano_ensino_texto)
+    turma = db.criar_turma(
+        professor_id=prof["id"],
+        materia=req.materia,
+        codigo_turma=req.codigo_turma,
+        semestre=req.semestre,
+        plano_ensino_texto=req.plano_ensino_texto,
+        plano_ensino_nome=req.plano_ensino_nome,
+        bibliografia=biblio,
+    )
+    return {"turma": turma}
+
+
+@app.put("/api/turmas/{turma_id}/plano")
+async def salvar_plano_turma(
+    turma_id: int,
+    plano_arquivo: UploadFile | None = File(default=None),
+    plano_texto: str | None = Form(default=None),
+    prof: dict = Depends(_obter_professor_atual),
+):
+    turma = db.obter_turma(turma_id, prof["id"])
+    if not turma:
+        raise HTTPException(404, "Turma não encontrada.")
+    nome_plano = turma["plano_ensino_nome"]
+    texto_final = ""
+    if plano_arquivo and plano_arquivo.filename:
+        nome_plano = Path(plano_arquivo.filename).name
+        tmp = SAIDA_DIR / "sessoes" / f"plano_t{turma_id}_{uuid.uuid4().hex[:6]}_{nome_plano}"
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(await plano_arquivo.read())
+        try:
+            texto_final = extrator.extrair_plano_ensino(caminho=tmp, texto_colado=plano_texto)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    else:
+        texto_final = extrator.extrair_plano_ensino(texto_colado=plano_texto or "")
+        if not nome_plano:
+            nome_plano = "Plano de Ensino (texto)"
+
+    biblio = extrator.extrair_bibliografia_plano(texto_final)
+    atualizada = db.atualizar_plano_turma(turma_id, prof["id"], texto_final, nome_plano, biblio)
+    return {"turma": atualizada}
+
+
+class RevisaoSalvarIn(BaseModel):
+    turma_id: int
+    revisao_id: int | None = None
+    sessao_id: str
+    nome_arquivo: str
+    analise: dict
+    decisoes: dict
+    edicoes: dict
+    tema: str = "pucpr"
+    preservar_design: bool = False
+    solicitacoes_aquisicao: dict = {}
+
+
+@app.post("/api/revisoes")
+def salvar_revisao_prof(req: RevisaoSalvarIn, prof: dict = Depends(_obter_professor_atual)):
+    try:
+        salva = db.salvar_revisao(
+            turma_id=req.turma_id,
+            professor_id=prof["id"],
+            sessao_id=req.sessao_id,
+            nome_arquivo=req.nome_arquivo,
+            analise=req.analise,
+            decisoes=req.decisoes,
+            edicoes=req.edicoes,
+            tema=req.tema,
+            preservar_design=req.preservar_design,
+            solicitacoes_aquisicao=req.solicitacoes_aquisicao,
+            revisao_id=req.revisao_id,
+        )
+        return {"revisao": salva}
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/turmas/{turma_id}/revisoes")
+def listar_revisoes_da_turma(turma_id: int, prof: dict = Depends(_obter_professor_atual)):
+    return {"revisoes": db.listar_revisoes_turma(turma_id, prof["id"])}
+
+
+@app.get("/api/revisoes/{revisao_id}")
+def abrir_revisao_salva(revisao_id: int, prof: dict = Depends(_obter_professor_atual)):
+    rev = db.obter_revisao(revisao_id, prof["id"])
+    if not rev:
+        raise HTTPException(404, "Revisão não encontrada.")
+    return {"revisao": rev}
+
+
+# --------------------------------------------------------------------------- estimativa, progresso real e layout
+
+
+_JOBS_ANALISE: dict[str, dict] = {}
+_JOBS_LOCK = threading.Lock()
+
+
+@app.post("/api/verificar-layout", response_model=VerificarLayoutResponse)
+def verificar_layout_slide(req: VerificarLayoutRequest):
+    """Verifica transbordo horizontal/vertical e sugere redução de fonte ou divisão em 2 slides."""
+    res = verificar_transbordo_slide(
+        req.titulo,
+        req.topicos,
+        tamanho_titulo_pt=req.tamanho_titulo_pt,
+        tamanho_corpo_pt=req.tamanho_corpo_pt,
+        tem_imagem=req.tem_imagem,
+    )
+    return VerificarLayoutResponse(
+        transborda=res.transborda,
+        transborda_horizontal=res.transborda_horizontal,
+        transborda_vertical=res.transborda_vertical,
+        fonte_corpo_sugerida_pt=res.fonte_corpo_sugerida_pt,
+        sugerir_dividir=res.sugerir_dividir,
+        aviso_fonte_pequena=res.aviso_fonte_pequena,
+        mensagem=res.mensagem,
+    )
+
+
+@app.post("/api/estimar-analise")
+async def estimar_analise(
+    decks: list[UploadFile] = File(...),
+    tem_plano: bool = Form(default=False),
+):
+    """Conta slides/páginas e usa o histórico real (SQLite) + tipo/tamanho para estimar duração."""
+    total_slides = 0
+    tamanho_total_kb = 0.0
+    tem_pdf = False
+    for upload in decks:
+        ext = Path(upload.filename or "").suffix.lower()
+        dados = await upload.read()
+        tamanho_total_kb += len(dados) / 1024.0
+        try:
+            if ext == ".pptx":
+                prs = Presentation(io.BytesIO(dados))
+                total_slides += len(prs.slides)
+            elif ext == ".pdf":
+                tem_pdf = True
+                with pymupdf.open(stream=dados, filetype="pdf") as doc:
+                    total_slides += min(len(doc), 40)
+        except Exception:
+            total_slides += 5
+
+    total_slides = max(1, total_slides)
+    tipo_principal = "pdf" if tem_pdf else "pptx"
+    estimativa = round(
+        db.estimar_duracao_por_historico(tipo_principal, tamanho_total_kb, total_slides, tem_plano)
+    )
+    return {
+        "total_slides": total_slides,
+        "tipo_arquivo": tipo_principal,
+        "tamanho_kb": round(tamanho_total_kb, 1),
+        "estimativa_segundos": max(5, estimativa),
+    }
+
+
+@app.post("/api/analisar/iniciar")
+async def iniciar_analise_job(
+    decks: list[UploadFile] = File(...),
+    plano_arquivo: UploadFile | None = File(default=None),
+    plano_texto: str | None = Form(default=None),
+):
+    """Inicia análise em background com progresso real por etapa/slide e ETA recalculado ao vivo."""
+    if not decks:
+        raise HTTPException(400, "Envie pelo menos 1 arquivo PPTX ou PDF.")
+
+    job_id = uuid.uuid4().hex[:10]
+    sessao_id = str(uuid.uuid4())[:8]
+    sessao_dir = SAIDA_DIR / "sessoes" / sessao_id
+    sessao_dir.mkdir(parents=True, exist_ok=True)
+
+    plano_path: Path | None = None
+    if plano_arquivo and plano_arquivo.filename:
+        plano_path = sessao_dir / f"plano_{Path(plano_arquivo.filename).name}"
+        plano_path.write_bytes(await plano_arquivo.read())
+
+    arquivos_salvos: list[tuple[str, str, Path, str]] = []
+    tamanho_total_kb = 0.0
+    total_slides_est = 0
+    tem_pdf = False
+
+    for idx, upload in enumerate(decks, start=1):
+        deck_id = f"deck-{idx}"
+        nome = Path(upload.filename or f"deck_{idx}.pptx").name
+        ext = Path(nome).suffix.lower() or ".pptx"
+        raw = await upload.read()
+        tamanho_total_kb += len(raw) / 1024.0
+        destino = sessao_dir / f"original_{deck_id}{ext}"
+        destino.write_bytes(raw)
+        arquivos_salvos.append((deck_id, nome, destino, ext))
+        try:
+            if ext == ".pptx":
+                total_slides_est += len(Presentation(io.BytesIO(raw)).slides)
+            elif ext == ".pdf":
+                tem_pdf = True
+                with pymupdf.open(stream=raw, filetype="pdf") as doc:
+                    total_slides_est += min(len(doc), 40)
+        except Exception:
+            total_slides_est += 5
+
+    total_slides_est = max(1, total_slides_est)
+    tipo_principal = "pdf" if tem_pdf else "pptx"
+    tem_plano = bool(plano_path or (plano_texto and plano_texto.strip()))
+    estimativa_inicial = max(
+        5, round(db.estimar_duracao_por_historico(tipo_principal, tamanho_total_kb, total_slides_est, tem_plano))
+    )
+
+    with _JOBS_LOCK:
+        _JOBS_ANALISE[job_id] = {
+            "status": "rodando",
+            "etapa": "Convertendo PDF e lendo arquivos" if tem_pdf else "Lendo slides e Plano de Ensino",
+            "slides_processados": 0,
+            "total_slides": total_slides_est,
+            "inicio": time.time(),
+            "estimativa_inicial": estimativa_inicial,
+            "resultado": None,
+            "erro": None,
+        }
+
+    def _executar():
+        try:
+            plano_str = None
+            if plano_path or (plano_texto and plano_texto.strip()):
+                plano_str = extrator.extrair_plano_ensino(caminho=plano_path, texto_colado=plano_texto)
+
+            decks_entrada: list[tuple[str, str, list[extrator.SlideExtraido]]] = []
+            for deck_id, nome, destino, ext in arquivos_salvos:
+                with _JOBS_LOCK:
+                    _JOBS_ANALISE[job_id]["etapa"] = (
+                        f"Convertendo PDF ({nome})" if ext == ".pdf" else f"Extraindo slides e acessibilidade ({nome})"
+                    )
+                pasta_imgs = sessao_dir / f"imgs_{deck_id}"
+                slides_ext = extrator.extrair_slides(destino, pasta_imagens=pasta_imgs)
+                decks_entrada.append((deck_id, nome, slides_ext))
+
+            total_real = max(1, sum(len(s) for _, _, s in decks_entrada))
+            with _JOBS_LOCK:
+                _JOBS_ANALISE[job_id]["total_slides"] = total_real
+
+            def _on_progress(etapa: str, feitos: int, total: int) -> None:
+                with _JOBS_LOCK:
+                    _JOBS_ANALISE[job_id]["etapa"] = etapa
+                    _JOBS_ANALISE[job_id]["slides_processados"] = feitos
+                    _JOBS_ANALISE[job_id]["total_slides"] = max(1, total)
+
+            resp = analisador.analisar_materiais(
+                decks_entrada=decks_entrada,
+                plano_ensino=plano_str,
+                sessao_id=sessao_id,
+                on_progress=_on_progress,
+            )
+
+            for deck in resp.decks:
+                for slide in deck.slides:
+                    for lst in (slide.original.imagens if slide.original else [], slide.sugerido.imagens):
+                        for img in lst:
+                            if img.caminho:
+                                rel = Path(img.caminho).resolve().relative_to(SAIDA_DIR.resolve())
+                                img.url = "/saida/" + rel.as_posix()
+
+            duracao = max(1.0, time.time() - _JOBS_ANALISE[job_id]["inicio"])
+            db.registrar_metrica_execucao(tipo_principal, tamanho_total_kb, total_real, tem_plano, duracao)
+
+            with _JOBS_LOCK:
+                _JOBS_ANALISE[job_id]["status"] = "concluido"
+                _JOBS_ANALISE[job_id]["etapa"] = "Análise concluída"
+                _JOBS_ANALISE[job_id]["slides_processados"] = total_real
+                _JOBS_ANALISE[job_id]["resultado"] = resp.model_dump()
+        except Exception as exc:
+            with _JOBS_LOCK:
+                _JOBS_ANALISE[job_id]["status"] = "erro"
+                _JOBS_ANALISE[job_id]["erro"] = str(exc)
+
+    threading.Thread(target=_executar, daemon=True).start()
+    return {
+        "job_id": job_id,
+        "total_slides": total_slides_est,
+        "estimativa_segundos": estimativa_inicial,
+    }
+
+
+@app.get("/api/analisar/status/{job_id}")
+def status_analise_job(job_id: str):
+    """Retorna progresso real e ETA recalculado pelo ritmo medido."""
+    with _JOBS_LOCK:
+        job = _JOBS_ANALISE.get(job_id)
+        if not job:
+            raise HTTPException(404, "Job de análise não encontrado.")
+        snap = dict(job)
+
+    decorrido = max(0.0, time.time() - snap["inicio"])
+    feitos = snap["slides_processados"]
+    total = max(1, snap["total_slides"])
+
+    if snap["status"] == "concluido":
+        progresso_pct = 100
+        eta_restante = 0
+        ultrapassou = False
+    else:
+        if feitos > 0:
+            ritmo_por_slide = decorrido / feitos
+            restantes = max(0, total - feitos)
+            eta_restante = round(restantes * ritmo_por_slide)
+            progresso_pct = min(96, max(12, round((feitos / total) * 90)))
+            ultrapassou = decorrido > (snap["estimativa_inicial"] * 1.15) and eta_restante == 0
+        else:
+            eta_restante = max(0, round(snap["estimativa_inicial"] - decorrido))
+            progresso_pct = min(35, max(8, round((decorrido / max(1, snap["estimativa_inicial"])) * 35)))
+            ultrapassou = decorrido > snap["estimativa_inicial"]
+
+    return {
+        "job_id": job_id,
+        "status": snap["status"],
+        "etapa": snap["etapa"],
+        "slides_processados": feitos,
+        "total_slides": total,
+        "progresso_pct": progresso_pct,
+        "tempo_decorrido": round(decorrido, 1),
+        "eta_restante": eta_restante,
+        "ultrapassou_estimativa": ultrapassou,
+        "resultado": snap["resultado"],
+        "erro": snap["erro"],
+    }
 
 
 # --------------------------------------------------------------------------- frontend estático
@@ -329,5 +845,7 @@ def inicio():
     return FileResponse(PUBLIC / "index.html")
 
 
+if LOGO_DIR.is_dir():
+    app.mount("/logo", StaticFiles(directory=LOGO_DIR), name="logo")
 app.mount("/saida", StaticFiles(directory=SAIDA_DIR), name="saida")
 app.mount("/", StaticFiles(directory=PUBLIC), name="public")

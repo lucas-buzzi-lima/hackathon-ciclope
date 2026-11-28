@@ -1,29 +1,125 @@
-// AtualizaAula — Frontend (Fatia 2 + integração Fatia 4)
-// Mantém estado em memória da sessão, sem login/BD e sem chamadas diretas ao Gemini.
+// AtualizaAula — Frontend limpo (Lucide SVG, 3 cores semânticas, divulgação progressiva,
+// progresso real com polling/ETA, Biblioteca PUCPR corrigida, controles de fonte + transbordo ao vivo)
+
+const LIMITE_LER_MAIS = 220;
+const FONTE_TITULO_PADRAO = 36;
+const FONTE_CORPO_PADRAO = 24;
+const FONTE_MINIMA = 18;
 
 const state = {
   step: 1,
+  token: localStorage.getItem("atualizaaula_token") || "",
+  professor: null,
+  turmas: [],
+  turmaAtivaId: null,
+  revisaoSalvaId: null,
   analise: null,
+  analisando: false,
   deckIndex: 0,
   slideIndex: 0,
-  // decisões por chave `${deck_id}:${slide_id}` -> 'aprovado' | 'original' | 'descartado'
   decisoes: {},
-  // edições por chave `${deck_id}:${slide_id}` -> { titulo, topicos, notas }
   edicoes: {},
-  // solicitações de aquisição geradas por chave de referência
+  // fontes por chave `${deck_id}:${slide_id}` -> { tituloPt, corpoPt }
+  fontesSlide: {},
+  // transbordo calculado por chave -> resultado da verificação de layout
+  layoutSlide: {},
   solicitacoesAquisicao: {},
   tema: "pucpr",
+  preservarDesign: false,
+  modoAuth: "login",
 };
 
 const $ = (id) => document.getElementById(id);
+
+function refreshIcons() {
+  if (window.lucide && typeof window.lucide.createIcons === "function") {
+    window.lucide.createIcons();
+  }
+}
+
+// 3 cores semânticas: ok (verde), atencao (âmbar), problema (vermelho)
+function nivelStatusSlide(slide, layoutInfo) {
+  if (layoutInfo && layoutInfo.transborda) {
+    return { nivel: "atencao", corPonto: "bg-amber-600", badge: "bg-amber-50 text-amber-800 border border-amber-200", icone: "alert-triangle", texto: "Atenção: ajuste de caixa" };
+  }
+  const st = slide.status_analise;
+  if (st === "ok") {
+    return { nivel: "ok", corPonto: "bg-emerald-700", badge: "bg-emerald-50 text-emerald-800 border border-emerald-200", icone: "check-circle-2", texto: "Sem pendências" };
+  }
+  if (st === "ambos" || st === "desatualizado") {
+    return {
+      nivel: "problema",
+      corPonto: "bg-red-700",
+      badge: "bg-red-50 text-red-800 border border-red-200",
+      icone: "alert-circle",
+      texto: st === "ambos" ? "Desatualizado e acessibilidade" : "Conteúdo desatualizado",
+    };
+  }
+  if (st === "acessibilidade") {
+    return { nivel: "atencao", corPonto: "bg-amber-600", badge: "bg-amber-50 text-amber-800 border border-amber-200", icone: "alert-triangle", texto: "Melhoria de acessibilidade" };
+  }
+  return { nivel: "atencao", corPonto: "bg-amber-600", badge: "bg-amber-50 text-amber-800 border border-amber-200", icone: "file-plus-2", texto: "Novo slide sugerido" };
+}
+
+const DECISAO_LABEL = {
+  aprovado: "Atualização aprovada",
+  original: "Original mantido",
+  descartado: "Removido do PPTX",
+};
+
+const CATEGORIA_LABEL = {
+  desatualizado: "Conteúdo desatualizado",
+  alinhamento_plano: "Alinhamento ao Plano de Ensino",
+  acessibilidade: "Acessibilidade",
+  clareza: "Clareza pedagógica",
+};
+
+const TIPO_FONTE_LABEL = {
+  web_verificada: "Fonte web verificada",
+  plano_ensino: "Bibliografia do Plano",
+  verificacao_manual: "Conferência manual",
+};
+
+function authHeaders(extra = {}) {
+  const h = { ...extra };
+  if (state.token) h["Authorization"] = `Bearer ${state.token}`;
+  return h;
+}
+
+function renderTextoExpansivel(texto, limite = LIMITE_LER_MAIS) {
+  const limpo = String(texto ?? "").trim();
+  if (!limpo) return "";
+  if (limpo.length <= limite) return `<span>${escapeHtml(limpo)}</span>`;
+  const curto = limpo.slice(0, limite).trimEnd() + "…";
+  return `
+    <span class="expansivel-wrap">
+      <span class="expansivel-curto">${escapeHtml(curto)}</span>
+      <span class="expansivel-completo hidden">${escapeHtml(limpo)}</span>
+      <button type="button" onclick="toggleLerMais(this)" class="ml-1.5 text-puc-vinho font-semibold hover:underline text-sm">
+        Ler mais
+      </button>
+    </span>
+  `;
+}
+
+window.toggleLerMais = function (btn) {
+  const wrap = btn.closest(".expansivel-wrap");
+  if (!wrap) return;
+  const curto = wrap.querySelector(".expansivel-curto");
+  const completo = wrap.querySelector(".expansivel-completo");
+  const expandido = !completo.classList.contains("hidden");
+  curto.classList.toggle("hidden", !expandido);
+  completo.classList.toggle("hidden", expandido);
+  btn.textContent = expandido ? "Ler mais" : "Ler menos";
+};
 
 function showAlert(msg, type = "error") {
   const box = $("global-alert");
   const text = $("global-alert-text");
   const styles = {
-    error: "bg-rose-50 border-rose-200 text-rose-800",
+    error: "bg-red-50 border-red-200 text-red-800",
     success: "bg-emerald-50 border-emerald-200 text-emerald-800",
-    info: "bg-sky-50 border-sky-200 text-sky-800",
+    info: "bg-amber-50 border-amber-200 text-amber-900",
   };
   box.className = `mb-6 rounded-xl border p-4 text-sm flex items-start justify-between gap-3 ${styles[type] || styles.info}`;
   text.textContent = msg;
@@ -49,8 +145,375 @@ function currentSlide() {
   return deck.slides[state.slideIndex] || deck.slides[0];
 }
 
-// ==================== NAVEGAÇÃO DE ETAPAS ====================
+function currentTurma() {
+  return state.turmas.find((t) => t.id === Number(state.turmaAtivaId)) || null;
+}
+
+// ==================== ITEM 2.2: LINK BIBLIOTECA PUCPR ====================
+const _TITULO_GENERICO_RE = /^(?:fonte|sem fonte|recomenda[cç][aã]o pedag[oó]gica|plano de ensino|n[aã]o informad[ao]|conferir|verifica[cç][aã]o manual)/i;
+
+function montarUrlBibliotecaPucpr(ref) {
+  let titulo = String(ref?.titulo || "").replace(/\s+/g, " ").trim();
+  titulo = titulo.replace(/\s*\(fonte externa[^)]*\)\s*/gi, "").trim();
+  if (titulo.length < 4 || _TITULO_GENERICO_RE.test(titulo)) {
+    return null;
+  }
+  return `https://pergamum-biblioteca.pucpr.br/?termo=${encodeURIComponent(titulo.slice(0, 120))}`;
+}
+
+// ==================== ITEM 2.5: VERIFICADOR DE TRANSBORDO LOCAL (ESPELHO DO PYTHON) ====================
+function verificarTransbordoLocal(titulo, topicos, tituloPt, corpoPt, temImagem) {
+  const larguraIn = temImagem ? 6.2 : 11.2;
+  const alturaCaixaIn = 4.45;
+
+  const medir = (pt) => {
+    const charW = (pt / 72) * 0.52;
+    const charsPorLinha = Math.max(12, Math.floor(larguraIn / charW));
+    const altLinha = (pt / 72) * 1.25;
+    const espacoBullet = 12 / 72;
+    let hOverflow = false;
+    let altTotal = 0;
+
+    for (const item of topicos) {
+      const limpo = String(item || "").trim();
+      if (!limpo) continue;
+      const txt = `•  ${limpo}`;
+      for (const palavra of txt.split(/\s+/)) {
+        if (palavra.length * charW > larguraIn * 1.02) hOverflow = true;
+      }
+      let linhas = 1;
+      let col = 0;
+      for (const palavra of txt.split(/\s+/)) {
+        const tam = palavra.length;
+        if (col === 0) col = tam;
+        else if (col + 1 + tam <= charsPorLinha) col += 1 + tam;
+        else { linhas += 1; col = tam; }
+        if (col > charsPorLinha) {
+          linhas += Math.ceil(col / charsPorLinha) - 1;
+          col = col % charsPorLinha;
+        }
+      }
+      altTotal += linhas * altLinha + espacoBullet;
+    }
+    return { hOverflow, vOverflow: altTotal > alturaCaixaIn };
+  };
+
+  const charWTit = (tituloPt / 72) * 0.52;
+  const charsTit = Math.max(10, Math.floor(10.4 / charWTit));
+  const linhasTit = Math.max(1, Math.ceil((titulo || "").trim().length / charsTit));
+  const titV = linhasTit * (tituloPt / 72) * 1.15 > 1.15;
+
+  const res = medir(corpoPt);
+  const transborda = res.hOverflow || res.vOverflow || titV;
+  const avisoFontePequena = corpoPt < FONTE_MINIMA || tituloPt < FONTE_MINIMA;
+
+  if (!transborda) {
+    return { transborda: false, fonteSugerida: null, sugerirDividir: false, avisoFontePequena, mensagem: "" };
+  }
+
+  let fonteCabivel = null;
+  for (let cand = Math.min(corpoPt - 1, 28); cand >= FONTE_MINIMA; cand--) {
+    const r = medir(cand);
+    if (!r.hOverflow && !r.vOverflow && !titV) {
+      fonteCabivel = cand;
+      break;
+    }
+  }
+
+  if (fonteCabivel !== null) {
+    return {
+      transborda: true,
+      fonteSugerida: fonteCabivel,
+      sugerirDividir: false,
+      avisoFontePequena,
+      mensagem: `Texto não cabe na caixa em ${corpoPt}pt — sugerimos reduzir para ${fonteCabivel}pt.`,
+    };
+  }
+  return {
+    transborda: true,
+    fonteSugerida: FONTE_MINIMA,
+    sugerirDividir: true,
+    avisoFontePequena,
+    mensagem: "Texto não cabe na caixa mesmo em 18pt — sugerimos dividir em 2 slides ou resumir.",
+  };
+}
+
+// ==================== AUTENTICAÇÃO E TURMAS ====================
+async function restaurarSessaoAuth() {
+  if (!state.token) {
+    atualizarUIAuth();
+    return;
+  }
+  try {
+    const res = await fetch("/api/auth/me", { headers: authHeaders() });
+    if (!res.ok) throw new Error("sessao expirada");
+    const data = await res.json();
+    state.professor = data.professor;
+    await carregarTurmas();
+  } catch {
+    state.token = "";
+    state.professor = null;
+    localStorage.removeItem("atualizaaula_token");
+  }
+  atualizarUIAuth();
+}
+
+function atualizarUIAuth() {
+  const logado = Boolean(state.professor);
+  $("header-prof-nome").textContent = logado ? state.professor.nome : "Visitante";
+  $("btn-abrir-login").classList.toggle("hidden", logado);
+  $("btn-sair").classList.toggle("hidden", !logado);
+  $("painel-turmas-convite").classList.toggle("hidden", logado);
+  $("painel-turmas-logado").classList.toggle("hidden", !logado);
+  $("btn-salvar-plano-turma").classList.toggle("hidden", !logado);
+  $("btn-salvar-revisao").classList.toggle("hidden", !logado);
+}
+
+async function loginDemo() {
+  try {
+    const res = await fetch("/api/auth/demo", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Falha no login demo.");
+    state.token = data.token;
+    state.professor = data.professor;
+    localStorage.setItem("atualizaaula_token", state.token);
+    $("modal-login").classList.add("hidden");
+    await carregarTurmas();
+    atualizarUIAuth();
+    showAlert(`Sessão iniciada como ${state.professor.nome}.`, "success");
+  } catch (err) {
+    showAlert(err.message, "error");
+  }
+}
+
+async function carregarTurmas() {
+  if (!state.token) return;
+  const res = await fetch("/api/turmas", { headers: authHeaders() });
+  if (!res.ok) return;
+  const data = await res.json();
+  state.turmas = data.turmas || [];
+  const sel = $("select-turma");
+  if (!state.turmas.length) {
+    sel.innerHTML = `<option value="">Nenhuma turma criada ainda</option>`;
+    state.turmaAtivaId = null;
+    $("turma-biblio-resumo").classList.add("hidden");
+    $("lista-revisoes-salvas").innerHTML = `<p class="text-puc-apoio">Crie uma turma para salvar revisões.</p>`;
+    return;
+  }
+  if (!state.turmaAtivaId || !state.turmas.some((t) => t.id === Number(state.turmaAtivaId))) {
+    state.turmaAtivaId = state.turmas[0].id;
+  }
+  sel.innerHTML = state.turmas
+    .map((t) => `<option value="${t.id}" ${t.id === Number(state.turmaAtivaId) ? "selected" : ""}>${escapeHtml(t.materia)}${t.codigo_turma ? ` · ${escapeHtml(t.codigo_turma)}` : ""} (${escapeHtml(t.semestre)})</option>`)
+    .join("");
+  await aplicarTurmaAtiva();
+}
+
+async function aplicarTurmaAtiva() {
+  const turma = currentTurma();
+  const bibBox = $("turma-biblio-resumo");
+  const revBox = $("lista-revisoes-salvas");
+  if (!turma) {
+    bibBox.classList.add("hidden");
+    revBox.innerHTML = "";
+    return;
+  }
+  if (turma.plano_ensino_texto) {
+    $("input-plano-texto").value = turma.plano_ensino_texto;
+  }
+  if (turma.bibliografia && turma.bibliografia.length) {
+    bibBox.classList.remove("hidden");
+    bibBox.innerHTML = `
+      <details>
+        <summary class="font-semibold text-puc-vinho hover:underline">
+          ${turma.bibliografia.length} obras identificadas na bibliografia do plano (ver lista)
+        </summary>
+        <ul class="list-disc pl-5 space-y-1 mt-2 text-puc-tinta">
+          ${turma.bibliografia.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}
+        </ul>
+      </details>
+    `;
+  } else {
+    bibBox.classList.add("hidden");
+  }
+
+  const res = await fetch(`/api/turmas/${turma.id}/revisoes`, { headers: authHeaders() });
+  if (!res.ok) return;
+  const data = await res.json();
+  const revs = data.revisoes || [];
+  if (!revs.length) {
+    revBox.innerHTML = `<p class="text-puc-apoio">Nenhuma revisão salva nesta turma ainda.</p>`;
+  } else {
+    revBox.innerHTML = revs
+      .map((r) => `
+        <button type="button" onclick="abrirRevisaoSalva(${r.id})"
+          class="w-full text-left py-2 px-2.5 rounded-lg hover:bg-zinc-100 flex items-center justify-between gap-2 transition">
+          <span class="font-medium text-puc-tinta truncate">${escapeHtml(r.nome_arquivo)}</span>
+          <span class="text-puc-apoio shrink-0">${escapeHtml((r.atualizado_em || "").slice(0, 16))}</span>
+        </button>
+      `)
+      .join("");
+  }
+}
+
+window.abrirRevisaoSalva = async function (revisaoId) {
+  try {
+    const res = await fetch(`/api/revisoes/${revisaoId}`, { headers: authHeaders() });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Não foi possível abrir a revisão.");
+    const rev = data.revisao;
+    state.revisaoSalvaId = rev.id;
+    state.analise = rev.analise;
+    state.deckIndex = 0;
+    state.slideIndex = 0;
+    state.decisoes = rev.decisoes || {};
+    state.edicoes = rev.edicoes || {};
+    state.tema = rev.tema || "pucpr";
+    state.preservarDesign = Boolean(rev.preservar_design);
+    state.solicitacoesAquisicao = rev.solicitacoes_aquisicao || {};
+    inicializarFontesELayout(rev.analise);
+    $("chk-preservar-design").checked = state.preservarDesign;
+    goToStep(2);
+    showAlert(`Revisão "${rev.nome_arquivo}" restaurada.`, "success");
+  } catch (err) {
+    showAlert(err.message, "error");
+  }
+};
+
+let _autoSaveTimeout = null;
+function agendarAutoSave() {
+  if (!state.token || !state.turmaAtivaId || !state.analise) return;
+  clearTimeout(_autoSaveTimeout);
+  _autoSaveTimeout = setTimeout(() => salvarRevisaoAtual(true), 1400);
+}
+
+async function salvarRevisaoAtual(silencioso = false) {
+  const deck = currentDeck();
+  if (!state.token || !state.turmaAtivaId || !state.analise || !deck) return;
+  try {
+    const res = await fetch("/api/revisoes", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        turma_id: Number(state.turmaAtivaId),
+        revisao_id: state.revisaoSalvaId,
+        sessao_id: state.analise.sessao_id,
+        nome_arquivo: deck.nome_arquivo,
+        analise: state.analise,
+        decisoes: state.decisoes,
+        edicoes: state.edicoes,
+        tema: state.tema,
+        preservar_design: state.preservarDesign,
+        solicitacoes_aquisicao: state.solicitacoesAquisicao,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Erro ao salvar.");
+    state.revisaoSalvaId = data.revisao.id;
+    const hora = new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+    const badge = $("badge-autosave");
+    badge.textContent = `Salvo às ${hora}`;
+    badge.classList.remove("hidden");
+    if (!silencioso) showAlert("Alterações salvas na turma.", "success");
+  } catch (err) {
+    if (!silencioso) showAlert(`Não foi possível salvar: ${err.message}`, "error");
+  }
+}
+
+// ==================== ITEM 2.1: PROGRESSO REAL COM POLLING E ETA RECALCULADO ====================
+async function executarAnaliseComProgressoReal(fd) {
+  state.analisando = true;
+  const overlay = $("overlay-analise");
+  const bar = $("analise-progress-bar");
+  const etapaEl = $("analise-etapa-atual");
+  const slidesEl = $("analise-progresso-slides");
+  const etaEl = $("analise-eta-texto");
+
+  overlay.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  bar.style.width = "8%";
+  etapaEl.textContent = "Enviando arquivos para análise…";
+  slidesEl.textContent = "Preparando…";
+  etaEl.textContent = "Calculando…";
+  refreshIcons();
+
+  try {
+    const resInit = await fetch("/api/analisar/iniciar", { method: "POST", body: fd });
+    const initData = await resInit.json();
+    if (!resInit.ok) throw new Error(initData.detail || "Falha ao iniciar análise.");
+
+    const jobId = initData.job_id;
+    slidesEl.textContent = `0 de ${initData.total_slides} slides`;
+    etaEl.textContent = `Estimativa: ~${initData.estimativa_segundos}s`;
+
+    while (true) {
+      await new Promise((r) => setTimeout(r, 850));
+      const resSt = await fetch(`/api/analisar/status/${jobId}`);
+      const st = await resSt.json();
+      if (!resSt.ok) throw new Error(st.detail || "Erro ao consultar progresso.");
+
+      etapaEl.textContent = st.etapa || "Processando…";
+      bar.style.width = `${Math.max(8, st.progresso_pct || 10)}%`;
+      slidesEl.textContent = `${st.slides_processados} de ${st.total_slides} slides`;
+
+      if (st.ultrapassou_estimativa) {
+        etaEl.textContent = "Está demorando mais que o previsto…";
+      } else if (st.eta_restante > 0) {
+        etaEl.textContent = `Restam ~${st.eta_restante}s`;
+      } else {
+        etaEl.textContent = "Finalizando…";
+      }
+
+      if (st.status === "concluido") {
+        bar.style.width = "100%";
+        return st.resultado;
+      }
+      if (st.status === "erro") {
+        throw new Error(st.erro || "Falha durante a análise.");
+      }
+    }
+  } finally {
+    state.analisando = false;
+    overlay.classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+}
+
+// ==================== STATUS DO SISTEMA ====================
+async function carregarStatusSistema() {
+  try {
+    const res = await fetch("/api/status-sistema");
+    const data = await res.json();
+    const dot = $("dot-status-sistema");
+    if (dot) dot.className = `w-2 h-2 rounded-full ${data.ok ? "bg-emerald-600" : "bg-amber-600"}`;
+    const lista = $("lista-status-modulos");
+    if (lista && Array.isArray(data.modulos)) {
+      lista.innerHTML = data.modulos
+        .map((m) => {
+          const ativo = m.status === "ativo";
+          return `
+            <div class="py-3 flex items-center justify-between gap-4">
+              <div>
+                <div class="font-semibold text-puc-tinta">${escapeHtml(m.nome)}</div>
+                <div class="text-puc-apoio">${escapeHtml(m.detalhe || "")}</div>
+              </div>
+              <span class="shrink-0 font-semibold ${ativo ? "text-emerald-700" : "text-amber-700"}">
+                ${ativo ? "Ativo" : "Pendente"}
+              </span>
+            </div>
+          `;
+        })
+        .join("");
+    }
+  } catch {
+    const dot = $("dot-status-sistema");
+    if (dot) dot.className = "w-2 h-2 rounded-full bg-red-700";
+  }
+}
+
+// ==================== NAVEGAÇÃO ====================
 function goToStep(step) {
+  if (state.analisando) return;
   if (step > 1 && !state.analise) {
     showAlert("Envie seus materiais ou carregue o exemplo pronto antes de avançar.", "info");
     return;
@@ -65,29 +528,42 @@ function goToStep(step) {
 
   document.querySelectorAll("[data-step-btn]").forEach((btn) => {
     const n = Number(btn.dataset.stepBtn);
-    const circle = btn.querySelector("span");
     if (n === step) {
-      btn.className = "step-pill flex items-center gap-2 px-3.5 py-1.5 rounded-full font-semibold bg-slate-100 text-slate-900 border border-slate-300 shadow-xs transition";
-      circle.className = "w-5 h-5 rounded-full text-xs flex items-center justify-center font-bold bg-pucpr-maroon text-white";
+      btn.className = "step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-semibold bg-puc-vinho text-white transition";
       btn.setAttribute("aria-current", "step");
     } else if (n < step) {
-      btn.className = "step-pill flex items-center gap-2 px-3 py-1.5 rounded-full font-medium text-emerald-700 opacity-50 hover:opacity-85 hover:bg-emerald-50 transition";
-      circle.className = "w-5 h-5 rounded-full text-xs flex items-center justify-center font-bold bg-emerald-600 text-white";
+      btn.className = "step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-medium text-emerald-800 hover:bg-emerald-50 transition";
       btn.removeAttribute("aria-current");
     } else {
-      btn.className = "step-pill flex items-center gap-2 px-3 py-1.5 rounded-full font-medium text-slate-400 opacity-40 hover:opacity-75 hover:bg-slate-100 transition";
-      circle.className = "w-5 h-5 rounded-full text-xs flex items-center justify-center font-bold bg-slate-200 text-slate-500";
+      btn.className = "step-pill shrink-0 px-3.5 py-1.5 rounded-lg font-medium text-puc-apoio hover:bg-zinc-100 transition";
       btn.removeAttribute("aria-current");
     }
   });
 
   if (step === 2) renderStep2();
   if (step === 3) renderStep3();
+  refreshIcons();
 }
 
-// ==================== INICIALIZAÇÃO DE DADOS ====================
+function inicializarFontesELayout(data) {
+  state.fontesSlide = {};
+  state.layoutSlide = {};
+  data.decks.forEach((deck) => {
+    deck.slides.forEach((slide) => {
+      const k = slideKey(deck.deck_id, slide.id);
+      state.fontesSlide[k] = { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO };
+      const ed = state.edicoes[k] || slide.sugerido;
+      const temImg = Boolean(slide.ilustracao_url || (slide.original?.imagens || []).some((i) => i.url));
+      state.layoutSlide[k] = verificarTransbordoLocal(
+        ed.titulo, ed.topicos || [], FONTE_TITULO_PADRAO, FONTE_CORPO_PADRAO, temImg
+      );
+    });
+  });
+}
+
 function carregarAnalise(data) {
   state.analise = data;
+  state.revisaoSalvaId = null;
   state.deckIndex = 0;
   state.slideIndex = 0;
   state.decisoes = {};
@@ -96,7 +572,6 @@ function carregarAnalise(data) {
   data.decks.forEach((deck) => {
     deck.slides.forEach((slide) => {
       const k = slideKey(deck.deck_id, slide.id);
-      // Por padrão, nada é aplicado sem revisão, mas slides 'ok' podem iniciar como 'original'
       state.decisoes[k] = slide.status_analise === "ok" ? "original" : "aprovado";
       state.edicoes[k] = {
         titulo: slide.sugerido.titulo || "",
@@ -106,15 +581,42 @@ function carregarAnalise(data) {
     });
   });
 
-  $("status-badge").textContent = `Sessão: ${data.sessao_id}`;
+  inicializarFontesELayout(data);
   goToStep(2);
+  agendarAutoSave();
 }
 
-// ==================== ETAPA 1: UPLOAD E EXEMPLO ====================
+// ==================== ETAPA 1 ====================
 function setupStep1() {
+  $("select-turma").addEventListener("change", (e) => {
+    state.turmaAtivaId = Number(e.target.value);
+    aplicarTurmaAtiva();
+  });
+
+  $("btn-salvar-plano-turma").addEventListener("click", async () => {
+    if (!state.turmaAtivaId) return;
+    const fd = new FormData();
+    const planoFile = $("input-plano-arquivo").files[0];
+    if (planoFile) fd.append("plano_arquivo", planoFile);
+    fd.append("plano_texto", $("input-plano-texto").value.trim());
+    try {
+      const res = await fetch(`/api/turmas/${state.turmaAtivaId}/plano`, {
+        method: "PUT",
+        headers: authHeaders(),
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Falha ao salvar plano.");
+      await carregarTurmas();
+      showAlert("Plano de Ensino e bibliografia salvos na turma.", "success");
+    } catch (err) {
+      showAlert(err.message, "error");
+    }
+  });
+
   $("input-plano-arquivo").addEventListener("change", (e) => {
     const file = e.target.files[0];
-    $("label-plano-arquivo").textContent = file ? `Selecionado: ${file.name}` : "Clique para selecionar PDF ou DOCX";
+    $("label-plano-arquivo").textContent = file ? `Selecionado: ${file.name}` : "Selecionar PDF ou DOCX do Plano de Ensino";
   });
 
   $("input-decks").addEventListener("change", (e) => {
@@ -123,8 +625,8 @@ function setupStep1() {
     lista.innerHTML = "";
     files.forEach((f) => {
       const li = document.createElement("li");
-      li.className = "px-3 py-1.5 rounded-lg bg-slate-100 flex items-center justify-between";
-      li.innerHTML = `<span class="truncate font-medium">${escapeHtml(f.name)}</span><span class="text-slate-400 ml-2">${(f.size / 1024).toFixed(0)} KB</span>`;
+      li.className = "py-2 flex items-center justify-between gap-2";
+      li.innerHTML = `<span class="truncate font-medium text-puc-tinta">${escapeHtml(f.name)}</span><span class="text-puc-apoio shrink-0">${(f.size / 1024).toFixed(0)} KB</span>`;
       lista.appendChild(li);
     });
   });
@@ -138,7 +640,6 @@ function setupStep1() {
 
     const btn = $("btn-analisar");
     btn.disabled = true;
-    btn.textContent = "Analisando materiais…";
     hideAlert();
 
     try {
@@ -149,15 +650,12 @@ function setupStep1() {
       if (planoTexto) fd.append("plano_texto", planoTexto);
       Array.from(decksInput.files).forEach((f) => fd.append("decks", f));
 
-      const res = await fetch("/api/analisar", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Falha ao analisar materiais.");
+      const data = await executarAnaliseComProgressoReal(fd);
       carregarAnalise(data);
     } catch (err) {
       showAlert(`Erro na análise: ${err.message}`, "error");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Analisar materiais";
     }
   });
 
@@ -168,9 +666,7 @@ function setupStep1() {
     hideAlert();
     try {
       let res = await fetch("/api/exemplo");
-      if (!res.ok) {
-        res = await fetch("/exemplos/resposta_exemplo.json");
-      }
+      if (!res.ok) res = await fetch("/exemplos/resposta_exemplo.json");
       if (!res.ok) throw new Error("Não foi possível carregar o exemplo pronto.");
       const data = await res.json();
       carregarAnalise(data);
@@ -183,12 +679,11 @@ function setupStep1() {
   });
 }
 
-// ==================== ETAPA 2: CURADORIA & REVISÃO ====================
+// ==================== ETAPA 2 ====================
 function renderStep2() {
   const deck = currentDeck();
   if (!deck) return;
 
-  // Seletor de decks quando há mais de 1
   const selectDeck = $("select-deck");
   if (state.analise.decks.length > 1) {
     selectDeck.classList.remove("hidden");
@@ -200,13 +695,29 @@ function renderStep2() {
   }
 
   $("deck-titulo").textContent = deck.nome_arquivo;
-  $("deck-resumo").textContent = deck.resumo_geral;
-  $("score-acessibilidade-badge").textContent = `Acessibilidade antes: ${deck.score_acessibilidade_antes}/100`;
+  $("deck-resumo").innerHTML = renderTextoExpansivel(deck.resumo_geral);
+  $("score-acessibilidade-badge").textContent = `Acessibilidade original: ${deck.score_acessibilidade_antes}/100`;
 
   renderMatrizCobertura();
   renderListaSlidesNav();
   renderSlideAtual();
+  refreshIcons();
 }
+
+window.irParaSlidePorId = function (deckId, slideId) {
+  const dIdx = state.analise.decks.findIndex((d) => d.deck_id === deckId);
+  if (dIdx >= 0) state.deckIndex = dIdx;
+  const deck = currentDeck();
+  if (!deck) return;
+  const sIdx = deck.slides.findIndex((s) => s.id === slideId);
+  if (sIdx >= 0) {
+    state.slideIndex = sIdx;
+    renderListaSlidesNav();
+    renderSlideAtual();
+    refreshIcons();
+    $("slide-header-bar").scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+};
 
 function renderMatrizCobertura() {
   const cob = state.analise.cobertura_plano;
@@ -217,47 +728,51 @@ function renderMatrizCobertura() {
   }
   card.classList.remove("hidden");
 
-  $("cobertura-percentual").textContent = `${cob.percentual_cobertura}%`;
-  $("cobertura-cobertos").textContent = `${cob.cobertos} cobertos`;
-  $("cobertura-parciais").textContent = `${cob.parciais} parciais`;
-  $("cobertura-ausentes").textContent = `${cob.ausentes} ausentes`;
+  $("cobertura-resumo-texto").textContent =
+    `${cob.percentual_cobertura}% · ${cob.cobertos} cobertos · ${cob.parciais} parciais · ${cob.ausentes} ausentes`;
+  $("cobertura-barra").style.width = `${cob.percentual_cobertura}%`;
 
-  const statusBadge = {
-    coberto: "bg-emerald-50 text-emerald-700 border-emerald-200",
-    parcial: "bg-amber-50 text-amber-700 border-amber-200",
-    ausente: "bg-rose-50 text-rose-700 border-rose-200",
+  const corStatus = {
+    coberto: "text-emerald-700",
+    parcial: "text-amber-700",
+    ausente: "text-red-700",
   };
-  const statusLabel = { coberto: "Coberto", parcial: "Parcial", ausente: "Ausente" };
+  const labelStatus = { coberto: "Coberto", parcial: "Parcial", ausente: "Ausente" };
 
   $("matriz-cobertura-lista").innerHTML = cob.itens
-    .map((item) => `
-      <div class="rounded-xl border border-slate-200 p-3.5 bg-slate-50/60 space-y-1.5">
-        <div class="flex items-start justify-between gap-2">
-          <div>
-            <span class="text-[11px] font-semibold text-slate-500 uppercase">${escapeHtml(item.unidade)}</span>
-            <h4 class="text-sm font-semibold text-slate-900">${escapeHtml(item.topico)}</h4>
-          </div>
-          <span class="shrink-0 text-xs px-2 py-0.5 rounded-full border font-semibold ${statusBadge[item.status] || ""}">
-            ${statusLabel[item.status] || item.status}
-          </span>
-        </div>
-        <p class="text-xs text-slate-600">${escapeHtml(item.observacao)}</p>
-      </div>
-    `)
+    .map((item) => {
+      let acaoHtml = "";
+      if (item.slide_sugerido_id) {
+        const dId = currentDeck()?.deck_id || "deck-1";
+        acaoHtml = `<button type="button" onclick="irParaSlidePorId('${escapeAttr(dId)}', '${escapeAttr(item.slide_sugerido_id)}')" class="text-sm font-semibold text-puc-vinho hover:underline shrink-0">Ver novo slide</button>`;
+      } else if (item.slides_relacionados && item.slides_relacionados.length) {
+        const [dId, sId] = item.slides_relacionados[0].split(":");
+        acaoHtml = `<button type="button" onclick="irParaSlidePorId('${escapeAttr(dId)}', '${escapeAttr(sId)}')" class="text-sm font-semibold text-puc-vinho hover:underline shrink-0">Ver slide</button>`;
+      }
+
+      return `
+        <details class="py-3">
+          <summary class="flex items-center justify-between gap-4">
+            <span class="text-sm font-medium text-puc-tinta truncate">${escapeHtml(item.topico)}</span>
+            <div class="flex items-center gap-4 shrink-0">
+              <span class="text-sm font-semibold ${corStatus[item.status] || "text-puc-apoio"}">${labelStatus[item.status] || item.status}</span>
+              ${acaoHtml}
+              <i data-lucide="chevron-down" class="chevron-rot text-puc-apoio"></i>
+            </div>
+          </summary>
+          <p class="text-sm text-puc-apoio mt-2 prose-limit">
+            <strong class="text-puc-tinta">${escapeHtml(item.unidade)}:</strong> ${escapeHtml(item.observacao)}
+          </p>
+        </details>
+      `;
+    })
     .join("");
 }
 
 function renderListaSlidesNav() {
   const deck = currentDeck();
   const nav = $("lista-slides-nav");
-
-  const statusColors = {
-    ok: "bg-emerald-100 text-emerald-800",
-    desatualizado: "bg-amber-100 text-amber-800",
-    acessibilidade: "bg-sky-100 text-sky-800",
-    ambos: "bg-rose-100 text-rose-800",
-    novo_slide: "bg-purple-100 text-purple-800",
-  };
+  const mobileSel = $("select-slide-mobile");
 
   let aprovados = 0;
   nav.innerHTML = deck.slides
@@ -266,28 +781,116 @@ function renderListaSlidesNav() {
       const dec = state.decisoes[k] || "aprovado";
       if (dec === "aprovado") aprovados++;
       const active = idx === state.slideIndex;
+      const st = nivelStatusSlide(s, state.layoutSlide[k]);
+      const numTxt = s.eh_novo ? "Novo" : String(s.numero).padStart(2, "0");
       return `
         <button onclick="selecionarSlide(${idx})"
-          class="w-full text-left p-2.5 rounded-xl border transition ${active ? "border-pucpr-maroon bg-pucpr-light/60" : "border-slate-200 hover:bg-slate-50"}">
-          <div class="flex items-center justify-between gap-1">
-            <span class="text-xs font-bold text-slate-800">${s.eh_novo ? "Novo Slide" : `Slide ${s.numero}`}</span>
-            <span class="text-[10px] px-1.5 py-0.5 rounded font-semibold ${statusColors[s.status_analise] || "bg-slate-100"}">${s.status_analise}</span>
-          </div>
-          <p class="text-xs text-slate-600 truncate mt-1">${escapeHtml(s.sugerido.titulo)}</p>
-          <span class="text-[10px] text-slate-400">Decisão: <strong>${dec}</strong></span>
+          class="w-full text-left px-3 py-2.5 rounded-lg flex items-center gap-2.5 transition ${active ? "bg-puc-suave text-puc-vinho font-semibold" : "hover:bg-zinc-100 text-puc-tinta"}">
+          <span class="w-2 h-2 rounded-full shrink-0 ${st.corPonto}" title="${escapeHtml(st.texto)}"></span>
+          <span class="text-sm text-puc-apoio shrink-0">${numTxt}</span>
+          <span class="text-sm truncate flex-1">${escapeHtml(s.sugerido.titulo)}</span>
         </button>
       `;
     })
     .join("");
 
-  $("contador-decisoes").textContent = `${aprovados}/${deck.slides.length} aprovados`;
+  if (mobileSel) {
+    mobileSel.innerHTML = deck.slides
+      .map((s, idx) => `<option value="${idx}" ${idx === state.slideIndex ? "selected" : ""}>${s.eh_novo ? "Novo Slide" : `Slide ${s.numero}`} — ${escapeHtml(s.sugerido.titulo)}</option>`)
+      .join("");
+  }
+
+  $("contador-decisoes").textContent = `${aprovados}/${deck.slides.length}`;
 }
 
 window.selecionarSlide = function (idx) {
   state.slideIndex = idx;
   renderListaSlidesNav();
   renderSlideAtual();
+  refreshIcons();
 };
+
+function renderDiffOriginal(slide, ed) {
+  if (!slide.original) {
+    return `<p class="text-sm text-puc-apoio">Este slide não existia no material original. Foi sugerido para cobrir uma lacuna do Plano de Ensino.</p>`;
+  }
+
+  const titMudou = (slide.original.titulo || "").trim() !== (ed.titulo || "").trim();
+  const topicosSugSet = new Set((ed.topicos || []).map((t) => t.trim().toLowerCase()));
+  const imgsOrig = (slide.original.imagens || []).filter((im) => im.url);
+
+  const listaHtml = (slide.original.topicos || [])
+    .map((t) => {
+      const mudou = !topicosSugSet.has(t.trim().toLowerCase());
+      return `<li class="${mudou ? "bg-red-50 text-red-900 px-2 py-0.5 rounded" : "text-puc-tinta"}">${renderTextoExpansivel(t)}</li>`;
+    })
+    .join("");
+
+  return `
+    <h5 class="text-base font-bold ${titMudou ? "bg-red-50 text-red-900 px-2 py-1 rounded" : "text-puc-tinta"}">${escapeHtml(slide.original.titulo)}</h5>
+    <ul class="list-disc pl-5 space-y-2">${listaHtml}</ul>
+    ${imgsOrig.length ? `
+      <div class="grid grid-cols-2 gap-2 pt-2">
+        ${imgsOrig.map((im) => `<img src="${escapeHtml(im.url)}" alt="${escapeHtml(im.alt || "Imagem original")}" class="rounded-lg border border-zinc-200 max-h-32 w-full object-contain bg-puc-papel">`).join("")}
+      </div>
+    ` : ""}
+    ${slide.original.notas ? `<p class="text-sm text-puc-apoio pt-2">Notas: ${renderTextoExpansivel(slide.original.notas)}</p>` : ""}
+  `;
+}
+
+function atualizarPreviewEVerificacaoLayout() {
+  const deck = currentDeck();
+  const slide = currentSlide();
+  if (!deck || !slide) return;
+
+  const k = slideKey(deck.deck_id, slide.id);
+  const ed = state.edicoes[k];
+  const f = state.fontesSlide[k] || { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO };
+  const temImg = Boolean(slide.ilustracao_url || (slide.original?.imagens || []).some((i) => i.url));
+
+  // Atualiza controles
+  $("input-fonte-titulo").value = f.tituloPt;
+  $("val-fonte-titulo").textContent = `${f.tituloPt}pt`;
+  $("input-fonte-corpo").value = f.corpoPt;
+  $("val-fonte-corpo").textContent = `${f.corpoPt}pt`;
+
+  const avisoIlegivel = f.corpoPt < FONTE_MINIMA || f.tituloPt < FONTE_MINIMA;
+  $("aviso-fonte-ilegivel").classList.toggle("hidden", !avisoIlegivel);
+
+  // Pré-visualização proporcional ao vivo (fator ~0.48 para caber no preview 16:9)
+  const titPx = Math.max(12, Math.round(f.tituloPt * 0.5));
+  const corpoPx = Math.max(10, Math.round(f.corpoPt * 0.5));
+  $("preview-slide-titulo").textContent = ed.titulo || "Título do slide";
+  $("preview-slide-titulo").style.fontSize = `${titPx}px`;
+  $("preview-slide-topicos").style.fontSize = `${corpoPx}px`;
+  $("preview-slide-topicos").innerHTML = (ed.topicos || [])
+    .map((t) => `<li>${escapeHtml(t)}</li>`)
+    .join("");
+  $("preview-slide-escala").textContent = `Título ${f.tituloPt}pt · Corpo ${f.corpoPt}pt`;
+
+  // Item 2.5: verifica transbordo em tempo real
+  const layoutRes = verificarTransbordoLocal(ed.titulo, ed.topicos || [], f.tituloPt, f.corpoPt, temImg);
+  state.layoutSlide[k] = layoutRes;
+
+  const banner = $("banner-layout-alerta");
+  const bannerTxt = $("banner-layout-texto");
+  const msgs = [];
+  if (layoutRes.transborda) msgs.push(layoutRes.mensagem);
+  if (slide.ajustes_layout && slide.ajustes_layout.length) msgs.push(...slide.ajustes_layout);
+
+  if (msgs.length) {
+    banner.classList.remove("hidden");
+    bannerTxt.innerHTML = msgs.map((m) => `<p>${escapeHtml(m)}</p>`).join("");
+  } else {
+    banner.classList.add("hidden");
+  }
+
+  // Atualiza ponto de status na sidebar e badge único do topo
+  const st = nivelStatusSlide(slide, layoutRes);
+  const stEl = $("slide-status-unico");
+  stEl.className = `inline-flex items-center gap-1.5 text-sm font-semibold px-2.5 py-0.5 rounded-md ${st.badge}`;
+  stEl.innerHTML = `<i data-lucide="${st.icone}"></i><span>${escapeHtml(st.texto)}</span>`;
+}
 
 function renderSlideAtual() {
   const deck = currentDeck();
@@ -298,98 +901,98 @@ function renderSlideAtual() {
   const dec = state.decisoes[k] || "aprovado";
   const ed = state.edicoes[k];
 
-  $("slide-numero-badge").textContent = slide.eh_novo ? "Novo Slide Sugerido" : `Slide ${slide.numero}`;
-  $("slide-status-badge").textContent = `Status: ${slide.status_analise}`;
-  $("slide-status-badge").className = "px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 text-slate-700";
+  $("slide-numero-badge").textContent = slide.eh_novo ? "Novo slide sugerido" : `Slide ${slide.numero}`;
+  $("slide-decisao-texto").textContent = DECISAO_LABEL[dec] || dec;
 
-  const decStyles = {
-    aprovado: "bg-emerald-100 text-emerald-800",
-    original: "bg-slate-200 text-slate-800",
-    descartado: "bg-rose-100 text-rose-800",
-  };
-  $("slide-decisao-badge").textContent = `Decisão: ${dec}`;
-  $("slide-decisao-badge").className = `px-2.5 py-1 rounded-lg text-xs font-semibold ${decStyles[dec] || ""}`;
+  // Coluna Original (com diff)
+  $("painel-original-conteudo").innerHTML = renderDiffOriginal(slide, ed);
 
-  // Painel Original
-  const origEl = $("painel-original-conteudo");
-  if (!slide.original) {
-    origEl.innerHTML = `<div class="rounded-xl bg-purple-50 border border-purple-200 p-4 text-xs text-purple-800">
-      Este slide não existia no material original. Foi proposto para cobrir uma lacuna do Plano de Ensino.
-    </div>`;
-  } else {
-    origEl.innerHTML = `
-      <h5 class="font-bold text-slate-900">${escapeHtml(slide.original.titulo)}</h5>
-      <ul class="list-disc pl-5 space-y-1 text-sm text-slate-700">
-        ${(slide.original.topicos || []).map((t) => `<li>${escapeHtml(t)}</li>`).join("")}
-      </ul>
-      ${slide.original.notas ? `<p class="text-xs text-slate-500 italic">Notas: ${escapeHtml(slide.original.notas)}</p>` : ""}
-    `;
-  }
-
-  // Alertas de Acessibilidade
-  const alertasEl = $("painel-alertas-acessibilidade");
-  if (!slide.alertas_acessibilidade || slide.alertas_acessibilidade.length === 0) {
-    alertasEl.innerHTML = `<p class="text-xs text-emerald-700">Nenhum alerta de acessibilidade neste slide.</p>`;
-  } else {
-    alertasEl.innerHTML = `<p class="text-xs font-semibold text-slate-600">Alertas de Acessibilidade:</p>` +
-      slide.alertas_acessibilidade.map((a) => `
-        <div class="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900">
-          <span class="font-bold uppercase">[${escapeHtml(a.severidade)}] ${escapeHtml(a.tipo)}:</span> ${escapeHtml(a.mensagem)}
-        </div>
-      `).join("");
-  }
-
-  // Campos editáveis (Sugerido)
+  // Campos editáveis
   $("edit-sugerido-titulo").value = ed.titulo;
   $("edit-sugerido-topicos").value = ed.topicos.join("\n");
   $("edit-sugerido-notas").value = ed.notas;
 
-  // Ilustração
+  // Imagem do slide
   const prev = $("preview-ilustracao");
-  if (slide.ilustracao_url) {
+  const imgUrlPreview = slide.ilustracao_url || ((slide.original?.imagens || []).find((i) => i.url)?.url || null);
+  const imgAltPreview = slide.ilustracao_alt || ((slide.original?.imagens || []).find((i) => i.url)?.alt || "");
+  if (imgUrlPreview) {
     prev.classList.remove("hidden");
-    $("img-ilustracao").src = slide.ilustracao_url;
-    $("img-ilustracao").alt = slide.ilustracao_alt || "Ilustração gerada";
-    $("alt-ilustracao").textContent = `Alt-text: ${slide.ilustracao_alt || "—"}`;
+    $("img-ilustracao").src = imgUrlPreview;
+    $("img-ilustracao").alt = imgAltPreview || "Imagem do slide";
+    $("alt-ilustracao").textContent = imgAltPreview ? `Alt-text: ${imgAltPreview}` : "Imagem pronta para inclusão no PPTX.";
   } else {
     prev.classList.add("hidden");
   }
 
-  // Alterações De -> Para + Motivo + Referências REAIS
-  $("justificativa-geral-slide").textContent = slide.justificativa || "";
+  // Divulgação progressiva: 1) Alterações sugeridas (recolhida por padrão)
+  const alts = slide.alteracoes || [];
+  $("det-alteracoes").open = false;
+  $("resumo-det-alteracoes").textContent = alts.length
+    ? `Alterações sugeridas (${alts.length})`
+    : "Alterações sugeridas (nenhuma)";
+
   const altEl = $("lista-alteracoes-slide");
-  if (!slide.alteracoes || slide.alteracoes.length === 0) {
-    altEl.innerHTML = `<p class="text-xs text-slate-500">Nenhuma alteração de conteúdo sugerida para este slide.</p>`;
+  if (!alts.length) {
+    altEl.innerHTML = `<p class="text-sm text-puc-apoio">Nenhuma alteração de conteúdo sugerida para este slide.</p>`;
   } else {
-    altEl.innerHTML = slide.alteracoes.map((alt) => `
-      <div class="rounded-xl border border-slate-200 p-4 space-y-2.5 bg-slate-50/50">
+    altEl.innerHTML = alts.map((alt) => `
+      <div class="pt-4 first:pt-0 space-y-2.5 text-sm prose-limit">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-xs font-bold uppercase px-2 py-0.5 rounded bg-slate-200 text-slate-700">${escapeHtml(alt.categoria)}</span>
-          ${alt.verificada
-            ? `<span class="text-xs font-semibold text-emerald-700">✓ Fonte verificada</span>`
-            : `<span class="text-xs font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">⚠ verificacao_manual</span>`
-          }
+          <span class="font-semibold text-puc-tinta">${escapeHtml(CATEGORIA_LABEL[alt.categoria] || alt.categoria)}</span>
+          <span class="font-semibold ${alt.verificada ? "text-emerald-700" : "text-amber-700"}">
+            ${alt.verificada ? "Fonte verificada" : "Conferência manual recomendada"}
+          </span>
         </div>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-          <div class="rounded-lg bg-rose-50/70 border border-rose-200 p-2.5">
-            <span class="font-bold text-rose-800 block mb-1">De:</span>
-            <p class="text-slate-800">${escapeHtml(alt.o_que_muda)}</p>
-          </div>
-          <div class="rounded-lg bg-emerald-50/70 border border-emerald-200 p-2.5">
-            <span class="font-bold text-emerald-800 block mb-1">Para:</span>
-            <p class="text-slate-800">${escapeHtml(alt.para_o_que_muda)}</p>
-          </div>
-        </div>
-        <p class="text-xs text-slate-700"><strong>Motivo:</strong> ${escapeHtml(alt.motivo)}</p>
-        ${alt.referencias && alt.referencias.length ? `
-          <div class="text-xs space-y-2 pt-2 border-t border-slate-200/70">
-            <span class="font-semibold text-slate-600 block">Referências &amp; Biblioteca PUCPR:</span>
-            ${alt.referencias.map((ref, refIdx) => renderReferenciaCard(ref, alt.id, refIdx, alt.motivo)).join("")}
-          </div>
-        ` : ""}
+        <p><strong class="text-red-800">De:</strong> ${renderTextoExpansivel(alt.o_que_muda)}</p>
+        <p><strong class="text-emerald-800">Para:</strong> ${renderTextoExpansivel(alt.para_o_que_muda)}</p>
+        <p class="text-puc-apoio"><strong class="text-puc-tinta">Motivo:</strong> ${renderTextoExpansivel(alt.motivo)}</p>
       </div>
     `).join("");
   }
+
+  // Divulgação progressiva: 2) Referências e Biblioteca PUCPR (recolhida por padrão)
+  const todasRefs = [];
+  alts.forEach((alt) => {
+    (alt.referencias || []).forEach((ref, refIdx) => {
+      todasRefs.push({ ref, altId: alt.id, refIdx });
+    });
+  });
+  if (!todasRefs.length && slide.fontes && slide.fontes.length) {
+    slide.fontes.forEach((ref, refIdx) => {
+      todasRefs.push({ ref, altId: "slide-fonte", refIdx });
+    });
+  }
+
+  $("det-referencias").open = false;
+  $("resumo-det-referencias").textContent = todasRefs.length
+    ? `Referências e Biblioteca PUCPR (${todasRefs.length})`
+    : "Referências e Biblioteca PUCPR (nenhuma)";
+
+  const refEl = $("lista-referencias-slide");
+  if (!todasRefs.length) {
+    refEl.innerHTML = `<p class="text-sm text-puc-apoio">Nenhuma referência externa vinculada a este slide.</p>`;
+  } else {
+    refEl.innerHTML = todasRefs.map(({ ref, altId, refIdx }) => renderReferenciaItem(ref, altId, refIdx)).join("");
+  }
+
+  // Divulgação progressiva: 3) Alertas de acessibilidade (recolhida por padrão)
+  const alertas = slide.alertas_acessibilidade || [];
+  $("det-acessibilidade").open = false;
+  $("resumo-det-acessibilidade").textContent = alertas.length
+    ? `Alertas de acessibilidade (${alertas.length})`
+    : "Alertas de acessibilidade (nenhum)";
+
+  const alertasEl = $("painel-alertas-acessibilidade");
+  if (!alertas.length) {
+    alertasEl.innerHTML = `<p class="text-emerald-700 font-medium">Nenhum alerta de acessibilidade detectado neste slide.</p>`;
+  } else {
+    alertasEl.innerHTML = alertas
+      .map((a) => `<p class="text-puc-tinta">• ${escapeHtml(a.mensagem)}</p>`)
+      .join("");
+  }
+
+  atualizarPreviewEVerificacaoLayout();
 }
 
 function getStatusBiblioteca(ref) {
@@ -397,54 +1000,54 @@ function getStatusBiblioteca(ref) {
   return ref.tipo === "plano_ensino" ? "plano_ensino" : "pendente_conferencia";
 }
 
-function getUrlBuscaBiblioteca(ref) {
-  if (ref.url_busca_biblioteca) return ref.url_busca_biblioteca;
-  const q = encodeURIComponent(ref.titulo || "");
-  return `https://pergamum.pucpr.br/acervo?termo=${q}`;
-}
-
-function renderReferenciaCard(ref, altId, refIdx, motivoUso) {
+function renderReferenciaItem(ref, altId, refIdx) {
   const status = getStatusBiblioteca(ref);
-  const urlBusca = getUrlBuscaBiblioteca(ref);
-  const refKey = `${altId}:${refIdx}`;
+  const urlBusca = montarUrlBibliotecaPucpr(ref);
+  const tipoLabel = TIPO_FONTE_LABEL[ref.tipo] || ref.tipo;
 
-  let seloHtml = "";
+  let acaoBibHtml = "";
   if (status === "plano_ensino") {
-    seloHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200">Na Bibliografia do Plano</span>`;
+    acaoBibHtml = `<span class="text-emerald-700 font-semibold">Na bibliografia do plano</span>`;
   } else if (status === "no_acervo") {
-    seloHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">✓ Consta no acervo</span>`;
+    acaoBibHtml = `<span class="text-emerald-700 font-semibold">Consta no acervo</span>`;
   } else if (status === "solicitar_aquisicao") {
-    seloHtml = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">Aquisição solicitada</span>`;
+    acaoBibHtml = `<span class="text-amber-700 font-semibold">Aquisição solicitada</span>`;
+  } else if (urlBusca) {
+    acaoBibHtml = `
+      <a href="${escapeHtml(urlBusca)}" target="_blank" rel="noopener noreferrer"
+         class="inline-flex items-center gap-1 font-semibold text-puc-vinho hover:underline">
+        <span>Conferir na Biblioteca PUCPR</span>
+        <i data-lucide="external-link"></i>
+      </a>
+    `;
   } else {
-    seloHtml = `<a href="${escapeHtml(urlBusca)}" target="_blank" rel="noopener noreferrer" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 transition">Conferir na Biblioteca PUCPR ↗</a>`;
+    acaoBibHtml = `<span class="text-puc-apoio font-medium">Busca manual necessária</span>`;
   }
 
-  const botoesHtml = status !== "plano_ensino" ? `
-    <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
-      <button type="button" onclick="marcarNoAcervo('${escapeAttr(altId)}', ${refIdx})"
-        class="px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${status === "no_acervo" ? "bg-emerald-600 text-white border-emerald-600" : "bg-white hover:bg-emerald-50 text-emerald-700 border-emerald-200"}">
-        Consta no acervo
+  const botoesHtml = status !== "plano_ensino" && altId !== "slide-fonte" ? `
+    <div class="flex flex-wrap items-center gap-4 pt-1 text-sm">
+      <button type="button" onclick="marcarNoAcervo('${escapeAttr(altId)}', ${refIdx})" class="font-semibold text-emerald-700 hover:underline">
+        Marcar como no acervo
       </button>
-      <button type="button" onclick="solicitarAquisicao('${escapeAttr(altId)}', ${refIdx})"
-        class="px-2 py-1 rounded-lg text-[11px] font-semibold border transition ${status === "solicitar_aquisicao" ? "bg-pucpr-maroon text-white border-pucpr-maroon" : "bg-white hover:bg-pucpr-light text-pucpr-maroon border-pucpr-maroon/30"}">
-        Não consta → Solicitar aquisição
+      <button type="button" onclick="solicitarAquisicao('${escapeAttr(altId)}', ${refIdx})" class="font-semibold text-puc-vinho hover:underline">
+        Não consta: solicitar aquisição
       </button>
     </div>
   ` : "";
 
   return `
-    <div class="rounded-lg bg-white border border-slate-200 p-2.5 space-y-1">
+    <div class="pt-3 first:pt-0 space-y-1 text-sm prose-limit">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-1.5 text-slate-700">
-          <span class="px-1.5 py-0.5 rounded bg-slate-200 text-[10px] font-semibold">${escapeHtml(ref.tipo)}</span>
+        <div>
+          <span class="text-puc-apoio">${escapeHtml(tipoLabel)} · </span>
           ${ref.url
-            ? `<a href="${escapeHtml(ref.url)}" target="_blank" rel="noopener noreferrer" class="text-pucpr-maroon font-medium underline hover:text-pucpr-dark">${escapeHtml(ref.titulo)}</a>`
-            : `<span class="font-medium">${escapeHtml(ref.titulo)}</span>`
+            ? `<a href="${escapeHtml(ref.url)}" target="_blank" rel="noopener noreferrer" class="text-puc-vinho font-semibold underline">${escapeHtml(ref.titulo)}</a>`
+            : `<span class="font-semibold text-puc-tinta">${escapeHtml(ref.titulo)}</span>`
           }
         </div>
-        ${seloHtml}
+        ${acaoBibHtml}
       </div>
-      ${ref.trecho_evidencia ? `<p class="text-[11px] text-slate-500 italic">"${escapeHtml(ref.trecho_evidencia)}"</p>` : ""}
+      ${ref.trecho_evidencia ? `<p class="text-puc-apoio italic">"${renderTextoExpansivel(ref.trecho_evidencia)}"</p>` : ""}
       ${botoesHtml}
     </div>
   `;
@@ -463,6 +1066,9 @@ window.marcarNoAcervo = function (altId, refIdx) {
   if (!found) return;
   found.ref.status_biblioteca = "no_acervo";
   renderSlideAtual();
+  $("det-referencias").open = true;
+  refreshIcons();
+  agendarAutoSave();
 };
 
 function abrirModalAquisicao(loading, dados) {
@@ -472,12 +1078,10 @@ function abrirModalAquisicao(loading, dados) {
   $("modal-aq-conteudo").classList.toggle("hidden", loading);
 
   if (!loading && dados) {
-    $("modal-aq-titulo").textContent = `Solicitação de Aquisição — ${dados.titulo_obra}`;
+    $("modal-aq-titulo").textContent = `Solicitação de aquisição — ${dados.titulo_obra}`;
     $("modal-aq-onde").textContent = dados.onde_adquirir || "Conferir diretamente com a editora.";
-    $("modal-aq-verificada").textContent = dados.verificada ? "✓ Link verificado" : "⚠ verificacao_manual";
-    $("modal-aq-verificada").className = dados.verificada
-      ? "text-xs font-semibold text-emerald-700"
-      : "text-xs font-semibold text-amber-700";
+    $("modal-aq-verificada").textContent = dados.verificada ? "Link oficial verificado" : "Conferir link antes de enviar";
+    $("modal-aq-verificada").className = dados.verificada ? "text-sm font-semibold text-emerald-700" : "text-sm font-semibold text-amber-700";
 
     const linkEl = $("modal-aq-link");
     if (dados.url_aquisicao) {
@@ -521,12 +1125,15 @@ window.solicitarAquisicao = async function (altId, refIdx) {
       }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.detail || "Falha ao gerar solicitação de aquisição.");
+    if (!res.ok) throw new Error(data.detail || "Falha ao gerar solicitação.");
 
     ref.status_biblioteca = "solicitar_aquisicao";
     state.solicitacoesAquisicao[cacheKey] = data;
     renderSlideAtual();
+    $("det-referencias").open = true;
+    refreshIcons();
     abrirModalAquisicao(false, data);
+    agendarAutoSave();
   } catch (err) {
     $("modal-aquisicao").classList.add("hidden");
     showAlert(`Erro ao solicitar aquisição: ${err.message}`, "error");
@@ -540,6 +1147,12 @@ function setupStep2() {
     renderStep2();
   });
 
+  $("select-slide-mobile").addEventListener("change", (e) => {
+    selecionarSlide(Number(e.target.value));
+  });
+
+  $("btn-salvar-revisao").addEventListener("click", () => salvarRevisaoAtual(false));
+
   const salvarEdicaoAtual = () => {
     const deck = currentDeck();
     const slide = currentSlide();
@@ -550,19 +1163,57 @@ function setupStep2() {
       topicos: $("edit-sugerido-topicos").value.split("\n").map((l) => l.trim()).filter(Boolean),
       notas: $("edit-sugerido-notas").value,
     };
+    $("painel-original-conteudo").innerHTML = renderDiffOriginal(slide, state.edicoes[k]);
+    atualizarPreviewEVerificacaoLayout();
+    renderListaSlidesNav();
+    refreshIcons();
+    agendarAutoSave();
   };
 
   ["edit-sugerido-titulo", "edit-sugerido-topicos", "edit-sugerido-notas"].forEach((id) => {
     $(id).addEventListener("input", salvarEdicaoAtual);
   });
 
+  const atualizarFonte = () => {
+    const deck = currentDeck();
+    const slide = currentSlide();
+    if (!deck || !slide) return;
+    const k = slideKey(deck.deck_id, slide.id);
+    state.fontesSlide[k] = {
+      tituloPt: Number($("input-fonte-titulo").value),
+      corpoPt: Number($("input-fonte-corpo").value),
+    };
+    atualizarPreviewEVerificacaoLayout();
+    renderListaSlidesNav();
+    refreshIcons();
+  };
+
+  $("input-fonte-titulo").addEventListener("input", atualizarFonte);
+  $("input-fonte-corpo").addEventListener("input", atualizarFonte);
+  $("btn-fonte-recomendada").addEventListener("click", () => {
+    const deck = currentDeck();
+    const slide = currentSlide();
+    if (!deck || !slide) return;
+    const k = slideKey(deck.deck_id, slide.id);
+    state.fontesSlide[k] = { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO };
+    atualizarPreviewEVerificacaoLayout();
+    renderListaSlidesNav();
+    refreshIcons();
+  });
+
   const definirDecisao = (dec) => {
     const deck = currentDeck();
     const slide = currentSlide();
     if (!deck || !slide) return;
+    if (dec === "descartado") {
+      const ok = window.confirm("Tem certeza que deseja remover este slide do PPTX final?");
+      if (!ok) return;
+    }
     state.decisoes[slideKey(deck.deck_id, slide.id)] = dec;
     renderListaSlidesNav();
     renderSlideAtual();
+    refreshIcons();
+    agendarAutoSave();
   };
 
   $("btn-decisao-aprovar").addEventListener("click", () => definirDecisao("aprovado"));
@@ -577,7 +1228,38 @@ function setupStep2() {
     });
     renderListaSlidesNav();
     renderSlideAtual();
-    showAlert("Todos os slides do deck atual foram marcados como aprovados.", "success");
+    refreshIcons();
+    agendarAutoSave();
+    showAlert("Todos os slides do deck foram marcados como aprovados.", "success");
+  });
+
+  $("input-upload-imagem-slide").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    const deck = currentDeck();
+    const slide = currentSlide();
+    if (!file || !deck || !slide) return;
+
+    try {
+      const fd = new FormData();
+      fd.append("sessao_id", state.analise.sessao_id);
+      fd.append("slide_id", slide.id);
+      fd.append("alt_text", `Imagem inserida pelo professor para o slide ${slide.sugerido.titulo}`);
+      fd.append("imagem", file);
+
+      const res = await fetch("/api/upload-imagem", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Falha ao enviar imagem.");
+      slide.ilustracao_url = data.ilustracao_url;
+      slide.ilustracao_alt = data.ilustracao_alt;
+      renderSlideAtual();
+      refreshIcons();
+      agendarAutoSave();
+      showAlert("Imagem inserida no slide.", "success");
+    } catch (err) {
+      showAlert(`Erro ao enviar imagem: ${err.message}`, "error");
+    } finally {
+      e.target.value = "";
+    }
   });
 
   $("btn-gerar-ilustracao").addEventListener("click", async () => {
@@ -607,21 +1289,33 @@ function setupStep2() {
       slide.ilustracao_url = data.ilustracao_url;
       slide.ilustracao_alt = data.ilustracao_alt;
       renderSlideAtual();
+      refreshIcons();
+      agendarAutoSave();
     } catch (err) {
       showAlert(`Erro ao gerar ilustração: ${err.message}`, "error");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Gerar ilustração com IA";
+      btn.innerHTML = `<i data-lucide="wand-2"></i> Gerar com IA`;
+      refreshIcons();
     }
   });
 
   $("btn-ir-exportar").addEventListener("click", () => goToStep(3));
 }
 
-// ==================== ETAPA 3: EXPORTAÇÃO ====================
+// ==================== ETAPA 3 ====================
 function renderStep3() {
   const deck = currentDeck();
   if (!deck) return;
+
+  const turma = currentTurma();
+  if (!$("export-materia").value && turma) $("export-materia").value = turma.materia || "";
+  if (!$("export-turma").value && turma) {
+    $("export-turma").value = [turma.codigo_turma, turma.semestre].filter(Boolean).join(" · ");
+  }
+  if (!$("export-professor").value && state.professor) {
+    $("export-professor").value = state.professor.nome.replace(/^Prof\.?\s*/i, "");
+  }
 
   let aprovados = 0, originais = 0, descartados = 0, novos = 0;
   deck.slides.forEach((s) => {
@@ -632,33 +1326,20 @@ function renderStep3() {
     if (s.eh_novo && dec === "aprovado") novos++;
   });
 
-  $("resumo-exportacao").innerHTML = `
-    <div class="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-center">
-      <div class="text-2xl font-bold text-emerald-700">${aprovados}</div>
-      <div class="text-xs text-emerald-800">Aprovados</div>
-    </div>
-    <div class="rounded-xl bg-slate-100 border border-slate-200 p-3 text-center">
-      <div class="text-2xl font-bold text-slate-700">${originais}</div>
-      <div class="text-xs text-slate-600">Originais mantidos</div>
-    </div>
-    <div class="rounded-xl bg-purple-50 border border-purple-200 p-3 text-center">
-      <div class="text-2xl font-bold text-purple-700">${novos}</div>
-      <div class="text-xs text-purple-800">Novos slides</div>
-    </div>
-    <div class="rounded-xl bg-rose-50 border border-rose-200 p-3 text-center">
-      <div class="text-2xl font-bold text-rose-700">${descartados}</div>
-      <div class="text-xs text-rose-800">Descartados</div>
-    </div>
-  `;
+  $("resumo-exportacao").textContent =
+    `Resumo: ${aprovados} aprovados · ${originais} originais mantidos · ${novos} novos slides · ${descartados} removidos`;
 
   atualizarCardsTema();
 }
 
 function atualizarCardsTema() {
+  const opacidadeTemas = state.preservarDesign ? "opacity-45 pointer-events-none" : "";
+  $("lista-temas").className = `grid grid-cols-1 sm:grid-cols-3 gap-4 transition ${opacidadeTemas}`;
+
   document.querySelectorAll(".tema-card").forEach((card) => {
     const selected = card.dataset.tema === state.tema;
     card.className = `tema-card cursor-pointer rounded-xl border-2 p-4 space-y-2 transition ${
-      selected ? "border-pucpr-maroon bg-pucpr-light/40" : "border-slate-200 hover:border-slate-300"
+      selected ? "border-puc-vinho bg-puc-suave/60" : "border-zinc-200 hover:border-zinc-300"
     }`;
   });
 }
@@ -668,6 +1349,7 @@ function buildSlidesExportacao(deck) {
     const k = slideKey(deck.deck_id, s.id);
     const dec = state.decisoes[k] || "aprovado";
     const ed = state.edicoes[k];
+    const f = state.fontesSlide[k] || { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO };
     const usarOriginal = dec === "original" && s.original;
     return {
       id: s.id,
@@ -680,6 +1362,8 @@ function buildSlidesExportacao(deck) {
       ilustracao_url: s.ilustracao_url || null,
       ilustracao_alt: s.ilustracao_alt || null,
       imagens_originais: s.original ? (s.original.imagens || []) : [],
+      tamanho_titulo_pt: f.tituloPt,
+      tamanho_corpo_pt: f.corpoPt,
     };
   });
 }
@@ -710,10 +1394,17 @@ async function baixarArquivo(url, payload, nomeFallback) {
 function setupStep3() {
   $("btn-voltar-revisao").addEventListener("click", () => goToStep(2));
 
+  $("chk-preservar-design").addEventListener("change", (e) => {
+    state.preservarDesign = e.target.checked;
+    atualizarCardsTema();
+    agendarAutoSave();
+  });
+
   document.querySelectorAll(".tema-card").forEach((card) => {
     card.addEventListener("click", () => {
       state.tema = card.dataset.tema;
       atualizarCardsTema();
+      agendarAutoSave();
     });
   });
 
@@ -725,6 +1416,11 @@ function setupStep3() {
       deck_id: deck.deck_id,
       nome_arquivo: deck.nome_arquivo,
       tema: state.tema,
+      preservar_design: state.preservarDesign,
+      nome_materia: $("export-materia").value.trim(),
+      nome_professor: $("export-professor").value.trim(),
+      turma_codigo: $("export-turma").value.trim(),
+      incluir_slide_referencias: $("chk-slide-referencias").checked,
       slides: buildSlidesExportacao(deck),
     }, deck.nome_arquivo.replace(/\.(pptx|pdf)$/i, "") + "_atualizado.pptx");
   });
@@ -761,25 +1457,126 @@ function escapeAttr(str) {
   return String(str ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
 
-function setupModalAquisicao() {
-  const modal = $("modal-aquisicao");
-  $("btn-fechar-modal-aq").addEventListener("click", () => modal.classList.add("hidden"));
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) modal.classList.add("hidden");
+function setupModais() {
+  const modalLogin = $("modal-login");
+  const abrirLogin = () => {
+    $("auth-erro").classList.add("hidden");
+    modalLogin.classList.remove("hidden");
+  };
+  $("btn-abrir-login").addEventListener("click", abrirLogin);
+  $("btn-abrir-login-inline").addEventListener("click", abrirLogin);
+  $("btn-fechar-modal-login").addEventListener("click", () => modalLogin.classList.add("hidden"));
+  modalLogin.addEventListener("click", (e) => {
+    if (e.target === modalLogin) modalLogin.classList.add("hidden");
+  });
+
+  const setModoAuth = (modo) => {
+    state.modoAuth = modo;
+    $("campo-nome-cadastro").classList.toggle("hidden", modo !== "cadastro");
+    $("btn-submit-auth").textContent = modo === "cadastro" ? "Criar conta e entrar" : "Entrar";
+    $("tab-login").className = modo === "login" ? "flex-1 py-1.5 rounded-md bg-white text-puc-tinta shadow-xs" : "flex-1 py-1.5 rounded-md text-puc-apoio";
+    $("tab-cadastro").className = modo === "cadastro" ? "flex-1 py-1.5 rounded-md bg-white text-puc-tinta shadow-xs" : "flex-1 py-1.5 rounded-md text-puc-apoio";
+  };
+  $("tab-login").addEventListener("click", () => setModoAuth("login"));
+  $("tab-cadastro").addEventListener("click", () => setModoAuth("cadastro"));
+
+  $("form-auth").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const erroEl = $("auth-erro");
+    erroEl.classList.add("hidden");
+    const url = state.modoAuth === "cadastro" ? "/api/auth/registrar" : "/api/auth/login";
+    const body = state.modoAuth === "cadastro"
+      ? { nome: $("auth-nome").value.trim(), email: $("auth-email").value.trim(), senha: $("auth-senha").value }
+      : { email: $("auth-email").value.trim(), senha: $("auth-senha").value };
+
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Falha na autenticação.");
+      state.token = data.token;
+      state.professor = data.professor;
+      localStorage.setItem("atualizaaula_token", state.token);
+      modalLogin.classList.add("hidden");
+      await carregarTurmas();
+      atualizarUIAuth();
+      showAlert(`Sessão iniciada como ${state.professor.nome}.`, "success");
+    } catch (err) {
+      erroEl.textContent = err.message;
+      erroEl.classList.remove("hidden");
+    }
+  });
+
+  $("btn-demo-login-inline").addEventListener("click", loginDemo);
+  $("btn-demo-login-modal").addEventListener("click", loginDemo);
+
+  $("btn-sair").addEventListener("click", async () => {
+    await fetch("/api/auth/logout", { method: "POST", headers: authHeaders() }).catch(() => {});
+    state.token = "";
+    state.professor = null;
+    state.turmas = [];
+    state.turmaAtivaId = null;
+    localStorage.removeItem("atualizaaula_token");
+    $("badge-autosave").classList.add("hidden");
+    atualizarUIAuth();
+  });
+
+  const modalTurma = $("modal-turma");
+  $("btn-nova-turma").addEventListener("click", () => modalTurma.classList.remove("hidden"));
+  $("btn-fechar-modal-turma").addEventListener("click", () => modalTurma.classList.add("hidden"));
+  $("form-nova-turma").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await fetch("/api/turmas", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          materia: $("nova-turma-materia").value.trim(),
+          codigo_turma: $("nova-turma-codigo").value.trim(),
+          semestre: $("nova-turma-semestre").value.trim() || "2026/1",
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Erro ao criar turma.");
+      state.turmaAtivaId = data.turma.id;
+      modalTurma.classList.add("hidden");
+      $("form-nova-turma").reset();
+      await carregarTurmas();
+      showAlert(`Turma "${data.turma.materia}" criada.`, "success");
+    } catch (err) {
+      showAlert(err.message, "error");
+    }
+  });
+
+  const modalAq = $("modal-aquisicao");
+  $("btn-fechar-modal-aq").addEventListener("click", () => modalAq.classList.add("hidden"));
+  modalAq.addEventListener("click", (e) => {
+    if (e.target === modalAq) modalAq.classList.add("hidden");
   });
   $("btn-copiar-aquisicao").addEventListener("click", async () => {
     const texto = $("modal-aq-texto-copiar").value;
     try {
       await navigator.clipboard.writeText(texto);
       $("btn-copiar-aquisicao").textContent = "Copiado!";
-      setTimeout(() => {
-        $("btn-copiar-aquisicao").textContent = "Copiar solicitação";
-      }, 2000);
+      setTimeout(() => { $("btn-copiar-aquisicao").textContent = "Copiar solicitação"; }, 2000);
     } catch {
       $("modal-aq-texto-copiar").select();
       document.execCommand("copy");
       $("btn-copiar-aquisicao").textContent = "Copiado!";
     }
+  });
+
+  const modalStatus = $("modal-status");
+  $("btn-status-sistema").addEventListener("click", async () => {
+    await carregarStatusSistema();
+    modalStatus.classList.remove("hidden");
+  });
+  $("btn-fechar-modal-status").addEventListener("click", () => modalStatus.classList.add("hidden"));
+  modalStatus.addEventListener("click", (e) => {
+    if (e.target === modalStatus) modalStatus.classList.add("hidden");
   });
 }
 
@@ -788,9 +1585,12 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-step-btn]").forEach((btn) => {
     btn.addEventListener("click", () => goToStep(Number(btn.dataset.stepBtn)));
   });
+  carregarStatusSistema();
+  restaurarSessaoAuth();
   setupStep1();
   setupStep2();
   setupStep3();
-  setupModalAquisicao();
+  setupModais();
   goToStep(1);
+  refreshIcons();
 });

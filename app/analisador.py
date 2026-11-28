@@ -10,15 +10,16 @@ import json
 import logging
 import re
 import uuid
-from typing import Any
-from urllib.parse import quote_plus, urlparse
+from typing import Any, Callable
+from urllib.parse import quote, urlparse
 
 from google.genai import types
 from pydantic import BaseModel, Field
 
 from app import ia
 from app.acessibilidade import auditar_deck
-from app.extrator import SlideExtraido
+from app.extrator import SlideExtraido, extrair_bibliografia_plano
+from app.verificador_layout import verificar_transbordo_slide
 from app.schemas import (
     AlertaAcessibilidade,
     AlteracaoSugerida,
@@ -117,10 +118,23 @@ def extrair_fontes_grounding(resposta: Any) -> dict[str, str]:
     return fontes
 
 
-def gerar_url_busca_biblioteca(titulo: str) -> str:
-    """Gera link direto de consulta no catálogo da Biblioteca PUCPR."""
-    termo = quote_plus((titulo or "").strip()[:120])
-    return f"https://pergamum.pucpr.br/pergamum/biblioteca/index.php?termo={termo}"
+_TITULO_INVALIDO_BIB_RE = re.compile(
+    r"^(?:fonte|sem fonte|recomenda[cç][aã]o pedag[oó]gica|plano de ensino|n[aã]o informad[ao]|conferir|verifica[cç][aã]o manual)",
+    re.IGNORECASE,
+)
+
+
+def gerar_url_busca_biblioteca(titulo: str | None) -> str | None:
+    """Gera link direto válido de consulta no catálogo oficial da Biblioteca PUCPR (Pergamum Web).
+
+    Retorna None quando o título é vazio ou genérico demais para uma busca útil.
+    """
+    limpo = re.sub(r"\s+", " ", (titulo or "")).strip()
+    limpo = re.sub(r"\s*\(fonte externa[^)]*\)\s*", "", limpo, flags=re.IGNORECASE).strip()
+    if len(limpo) < 4 or _TITULO_INVALIDO_BIB_RE.match(limpo):
+        return None
+    termo = quote(limpo[:120], safe="")
+    return f"https://pergamum-biblioteca.pucpr.br/?termo={termo}"
 
 
 def _url_permitida(url_norm: str, urls_grounding: set[str], urls_plano: set[str]) -> bool:
@@ -326,8 +340,16 @@ def _montar_prompt_lote(
             except Exception:
                 pass
 
+    biblio = extrair_bibliografia_plano(plano_ensino)
+    biblio_bloco = (
+        "BIBLIOGRAFIA OFICIAL DO PLANO DE ENSINO (USE COMO REFERÊNCIA PRIMÁRIA):\n"
+        + "\n".join(f"- {obra}" for obra in biblio)
+        if biblio
+        else "BIBLIOGRAFIA DO PLANO: Não identificada explicitamente em seção separada."
+    )
+
     plano_bloco = (
-        f"PLANO DE ENSINO VIGENTE:\n{plano_ensino[:8000]}"
+        f"PLANO DE ENSINO VIGENTE:\n{plano_ensino[:8000]}\n\n{biblio_bloco}"
         if plano_ensino
         else "PLANO DE ENSINO: Não enviado (faça curadoria de atualidade factual, clareza e acessibilidade)."
     )
@@ -341,10 +363,10 @@ SLIDES DO DECK (JSON):
 
 REGRAS ESTRITAS (OBRIGATÓRIAS):
 1. Tom respeitoso, pedagógico, objetivo, em português do Brasil.
-2. NUNCA invente dados, estatísticas, leis, datas, autores ou URLs.
-   - Para afirmações factuais externas (leis, versões, estatísticas, normas), use a ferramenta de busca e cite APENAS URLs reais retornadas pela busca (`tipo: "web_verificada"`).
-   - Quando a referência vier do Plano de Ensino, use `tipo: "plano_ensino"`, `url: null` e preencha `trecho_evidencia` com o trecho literal.
-   - Se não encontrar fonte real verificável, NÃO invente: marque `tipo: "verificacao_manual"`, `url: null` e `verificada: false`.
+2. PRIORIDADE DE REFERÊNCIAS — NUNCA invente dados, estatísticas, leis, datas, autores ou URLs:
+   - SEMPRE priorize citar as obras listadas na BIBLIOGRAFIA OFICIAL DO PLANO DE ENSINO quando sustentarem o conteúdo (`tipo: "plano_ensino"`, `url: null`, colocando o título exato da obra em `titulo` e o trecho/unidade em `trecho_evidencia`).
+   - Quando o conteúdo exigir atualização mais recente (leis, versões, normas pós-bibliografia), use a busca e cite APENAS URLs reais retornadas pela busca (`tipo: "web_verificada"`).
+   - Se não encontrar fonte real verificável nem na bibliografia nem na busca, NÃO invente: marque `tipo: "verificacao_manual"`, `url: null` e `verificada: false`.
 3. Para cada mudança sugerida no slide, crie um item em `alteracoes` explicando exatamente:
    - `id`: identificador curto (ex: "alt-s1-1")
    - `categoria`: "desatualizado" | "alinhamento_plano" | "acessibilidade" | "clareza"
@@ -446,6 +468,7 @@ def analisar_deck(
     deck_id: str = "deck-1",
     *,
     usar_grounding: bool = True,
+    on_progress: Callable[[str, int], None] | None = None,
 ) -> DeckAnalise:
     """Audita acessibilidade e analisa um deck completo via Gemini com blindagem anti-alucinação."""
     alertas_mapa, score_antes = auditar_deck(slides_extraidos)
@@ -456,6 +479,10 @@ def analisar_deck(
 
     for i in range(0, len(slides_extraidos), _MAX_SLIDES_POR_LOTE):
         lote = slides_extraidos[i : i + _MAX_SLIDES_POR_LOTE]
+        if on_progress:
+            inicio_n = i + 1
+            fim_n = i + len(lote)
+            on_progress(f"Analisando slides {inicio_n}–{fim_n} de {len(slides_extraidos)} ({nome_arquivo})", i)
         prompt = _montar_prompt_lote(lote, alertas_mapa, plano_ensino)
         texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
         dados = _LoteIASaida.model_validate(_extrair_json(texto_resp))
@@ -467,10 +494,17 @@ def analisar_deck(
 
         for s in lote:
             item_ia = mapa_ia.get(s.id)
-            alertas_slide = alertas_mapa.get(s.id, [])
+            alertas_slide = list(alertas_mapa.get(s.id, []))
             original = s.to_slide_conteudo()
 
             if item_ia is None:
+                lay = verificar_transbordo_slide(
+                    original.titulo, original.topicos, tem_imagem=bool(original.imagens)
+                )
+                if lay.transborda:
+                    alertas_slide.append(
+                        AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)
+                    )
                 slides_analisados.append(
                     SlideAnalise(
                         id=s.id,
@@ -502,6 +536,15 @@ def analisar_deck(
                 imagens=imagens_sugeridas,
             )
 
+            # Item 2.5: verifica transbordo na proposta sugerida
+            lay = verificar_transbordo_slide(
+                sugerido.titulo, sugerido.topicos, tem_imagem=bool(sugerido.imagens)
+            )
+            if lay.transborda:
+                alertas_slide.append(
+                    AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)
+                )
+
             status_final = _status_valido(item_ia.status_analise, bool(alertas_slide), alts_blindadas)
 
             slides_analisados.append(
@@ -518,6 +561,8 @@ def analisar_deck(
                     fontes=fontes_blindadas,
                 )
             )
+        if on_progress:
+            on_progress(f"Concluído lote até slide {i + len(lote)} de {len(slides_extraidos)}", i + len(lote))
 
     resumo_geral = " ".join(resumos_lotes).strip() or (
         f"Analisados {len(slides_analisados)} slides com score inicial de acessibilidade {score_antes}/100."
@@ -644,24 +689,37 @@ def analisar_materiais(
     sessao_id: str | None = None,
     *,
     usar_grounding: bool = True,
+    on_progress: Callable[[str, int, int], None] | None = None,
 ) -> AnaliseResponse:
     """Pipeline completo da Pessoa 1: analisa 1+ decks e audita cobertura contra o Plano de Ensino."""
     sid = sessao_id or str(uuid.uuid4())[:8]
     plano_limpo = plano_ensino.strip() if plano_ensino and plano_ensino.strip() else None
+    total_slides = max(1, sum(len(slides) for _, _, slides in decks_entrada))
+    acumulado = 0
 
-    decks_analisados = [
-        analisar_deck(
+    decks_analisados: list[DeckAnalise] = []
+    for deck_id, nome, slides in decks_entrada:
+        base_acum = acumulado
+
+        def _cb(etapa: str, feitos_no_deck: int) -> None:
+            if on_progress:
+                on_progress(etapa, base_acum + feitos_no_deck, total_slides)
+
+        deck_res = analisar_deck(
             nome_arquivo=nome,
             slides_extraidos=slides,
             plano_ensino=plano_limpo,
             deck_id=deck_id,
             usar_grounding=usar_grounding,
+            on_progress=_cb,
         )
-        for deck_id, nome, slides in decks_entrada
-    ]
+        decks_analisados.append(deck_res)
+        acumulado += len(slides)
 
     cobertura = None
     if plano_limpo and decks_analisados:
+        if on_progress:
+            on_progress("Auditando cobertura do Plano de Ensino e gerando novos slides", total_slides, total_slides)
         cobertura = auditar_cobertura_plano(
             decks_analisados,
             plano_limpo,

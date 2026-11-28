@@ -75,6 +75,7 @@ class SlideAnalise(BaseModel):
     fontes: list[Fonte] = Field(default_factory=list)
     ilustracao_url: str | None = None
     ilustracao_alt: str | None = None
+    ajustes_layout: list[str] = Field(default_factory=list)
 
 
 class DeckAnalise(BaseModel):
@@ -122,7 +123,10 @@ class SlideExportacao(BaseModel):
     fontes: list[Fonte] = Field(default_factory=list)
     ilustracao_url: str | None = None
     ilustracao_alt: str | None = None
+    ajustes_layout: list[str] = Field(default_factory=list)
     imagens_originais: list[ImagemSlide] = Field(default_factory=list)
+    tamanho_titulo_pt: int = 36
+    tamanho_corpo_pt: int = 24
 
 
 TemaNome = Literal["pucpr", "moderno_claro", "alto_contraste"]
@@ -133,6 +137,11 @@ class ExportarRequest(BaseModel):
     deck_id: str
     nome_arquivo: str
     tema: TemaNome = "pucpr"
+    preservar_design: bool = False
+    nome_materia: str = ""
+    nome_professor: str = ""
+    turma_codigo: str = ""
+    incluir_slide_referencias: bool = True
     slides: list[SlideExportacao]
 
 
@@ -177,3 +186,21 @@ class SolicitacaoAquisicaoResponse(BaseModel):
     justificativa_pedagogica: str
     verificada: bool = True
     texto_pronto_copiar: str
+
+
+class VerificarLayoutRequest(BaseModel):
+    titulo: str = ""
+    topicos: list[str] = Field(default_factory=list)
+    tamanho_titulo_pt: int = 36
+    tamanho_corpo_pt: int = 24
+    tem_imagem: bool = False
+
+
+class VerificarLayoutResponse(BaseModel):
+    transborda: bool
+    transborda_horizontal: bool
+    transborda_vertical: bool
+    fonte_corpo_sugerida_pt: int | None = None
+    sugerir_dividir: bool = False
+    aviso_fonte_pequena: bool = False
+    mensagem: str

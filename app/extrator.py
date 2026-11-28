@@ -459,3 +459,39 @@ def extrair_plano_ensino(
     if len(combinado) > max_chars:
         combinado = combinado[:max_chars].rstrip() + "\n[... conteúdo truncado pelo limite de tamanho]"
     return combinado
+
+
+_BIBLIO_HEADER_RE = re.compile(
+    r"^\s*(?:bibliografia(?:\s+b[aá]sica|\s+complementar)?|refer[eê]ncias(?:\s+bibliogr[aá]ficas)?)\s*:?\s*$",
+    re.IGNORECASE,
+)
+_NOVA_SECAO_RE = re.compile(
+    r"^\s*(?:cronograma|avalia[cç][aã]o|metodologia|observa[cç][oõ]es|ementa|objetivos|conte[uú]do\s+program[aá]tico)\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+
+def extrair_bibliografia_plano(plano_texto: str | None) -> list[str]:
+    """Extrai obras da Bibliografia Básica/Complementar presentes no Plano de Ensino."""
+    if not plano_texto or not plano_texto.strip():
+        return []
+
+    linhas = [_limpar_texto(l) for l in plano_texto.splitlines()]
+    em_biblio = False
+    obras: list[str] = []
+
+    for linha in linhas:
+        if not linha:
+            continue
+        if _BIBLIO_HEADER_RE.match(linha):
+            em_biblio = True
+            continue
+        if em_biblio and _NOVA_SECAO_RE.match(linha):
+            em_biblio = False
+            continue
+        if em_biblio:
+            item = re.sub(r"^[\-\•\*\d\.\)\s]+", "", linha).strip()
+            if len(item) >= 12 and item not in obras:
+                obras.append(item)
+
+    return obras[:25]

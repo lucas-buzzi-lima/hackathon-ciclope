@@ -12,9 +12,8 @@ Professores da PUCPR reutilizam apresentações (PPTX e PDF) de semestres anteri
 3. **Revisão slide a slide, PPTX moderno e Relatório de Curadoria:** em um painel lado a lado (*Original × Sugerido*), o professor aprova, edita, mantém o original ou gera ilustrações sob demanda (Nano Banana 2), e baixa o `.pptx` moderno em 3 temas acessíveis (**Acadêmico PUCPR**, **Moderno Claro**, **Alto Contraste**) com notas de fontes e alt-text, além de um **Relatório de Curadoria** (HTML/Markdown).
 
 ## O que fica de fora
-- Login, cadastro de contas e controle de permissões.
-- Banco de dados persistente e histórico de análises (tudo funciona em sessão/memória).
-- Edição colaborativa simultânea e integração direta com AVA/Canvas.
+- Integração direta via API privada com AVA/Canvas ou Pergamum (a conferência da biblioteca usa link direto e ficha assistida).
+- Edição colaborativa simultânea em tempo real.
 - Geração de vídeo (Omni) e transcrição de áudio.
 
 ## Como testar
