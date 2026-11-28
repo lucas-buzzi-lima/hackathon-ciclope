@@ -10,6 +10,7 @@ import json
 import threading
 import time
 import uuid
+import zipfile
 from pathlib import Path
 
 import pymupdf
@@ -19,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pptx import Presentation
 from pydantic import BaseModel
 
-from app import analisador, db, extrator, ia, ilustrador
+from app import analisador, db, extrator, ia, ilustrador, link_checker
 from app.gerador_pptx import (
     atualizar_pptx_preservando_design_bytes,
     gerar_pptx_bytes,
@@ -28,6 +29,9 @@ from app.gerador_pptx import (
 from app.relatorio import gerar_relatorio_html, gerar_relatorio_markdown
 from app.schemas import (
     AnaliseResponse,
+    DividirSlideRequest,
+    DividirSlideResponse,
+    ExportarMultiplosRequest,
     ExportarRequest,
     IlustrarRequest,
     IlustrarResponse,
@@ -37,6 +41,8 @@ from app.schemas import (
     SolicitacaoAquisicaoResponse,
     VerificarLayoutRequest,
     VerificarLayoutResponse,
+    VerificarLinksRequest,
+    VerificarLinksResponse,
 )
 from app.temas import TEMA_PADRAO, listar_temas
 from app.verificador_layout import verificar_transbordo_slide
@@ -284,31 +290,58 @@ def obter_temas():
     return {"temas": listar_temas()}
 
 
+def _gerar_bytes_deck(
+    *,
+    sessao_id: str,
+    deck_id: str,
+    nome_arquivo: str,
+    slides: list[SlideExportacao],
+    tema: str,
+    preservar_design: bool,
+    nome_materia: str,
+    nome_professor: str,
+    turma_codigo: str,
+    incluir_slide_referencias: bool,
+) -> bytes:
+    """Gera os bytes de um PPTX respeitando preservar_design ou tema acessível."""
+    slides_dicts = [_slide_exportacao_para_pptx_dict(s) for s in slides]
+    titulo_capa = Path(nome_arquivo).stem.replace("_", " ")
+    sessao_dir = SAIDA_DIR / "sessoes" / sessao_id
+    orig_pptx = sessao_dir / f"original_{deck_id}.pptx"
+    orig_pdf = sessao_dir / f"original_{deck_id}.pdf"
+
+    if preservar_design and orig_pptx.is_file():
+        return atualizar_pptx_preservando_design_bytes(orig_pptx, slides_dicts)
+    if preservar_design and orig_pdf.is_file():
+        return gerar_pptx_pdf_preservando_fundo_bytes(orig_pdf, slides_dicts, tema_id=tema)
+    return gerar_pptx_bytes(
+        slides=slides_dicts,
+        tema_id=tema,
+        titulo_apresentacao=titulo_capa or "Apresentação Atualizada",
+        subtitulo_apresentacao="Atualizada com AtualizaAula · PUCPR",
+        nome_materia=nome_materia,
+        nome_professor=nome_professor,
+        turma_codigo=turma_codigo,
+        incluir_slide_referencias=incluir_slide_referencias,
+    )
+
+
 @app.post("/api/exportar")
 def exportar_pptx_contrato(req: ExportarRequest):
     """Exporta PPTX usando o contrato compartilhado ExportarRequest (frontend)."""
     try:
-        slides_dicts = [_slide_exportacao_para_pptx_dict(s) for s in req.slides]
-        titulo_capa = Path(req.nome_arquivo).stem.replace("_", " ")
-        sessao_dir = SAIDA_DIR / "sessoes" / req.sessao_id
-        orig_pptx = sessao_dir / f"original_{req.deck_id}.pptx"
-        orig_pdf = sessao_dir / f"original_{req.deck_id}.pdf"
-
-        if req.preservar_design and orig_pptx.is_file():
-            conteudo = atualizar_pptx_preservando_design_bytes(orig_pptx, slides_dicts)
-        elif req.preservar_design and orig_pdf.is_file():
-            conteudo = gerar_pptx_pdf_preservando_fundo_bytes(orig_pdf, slides_dicts, tema_id=req.tema)
-        else:
-            conteudo = gerar_pptx_bytes(
-                slides=slides_dicts,
-                tema_id=req.tema,
-                titulo_apresentacao=titulo_capa or "Apresentação Atualizada",
-                subtitulo_apresentacao="Atualizada com AtualizaAula · PUCPR",
-                nome_materia=req.nome_materia,
-                nome_professor=req.nome_professor,
-                turma_codigo=req.turma_codigo,
-                incluir_slide_referencias=req.incluir_slide_referencias,
-            )
+        conteudo = _gerar_bytes_deck(
+            sessao_id=req.sessao_id,
+            deck_id=req.deck_id,
+            nome_arquivo=req.nome_arquivo,
+            slides=req.slides,
+            tema=req.tema,
+            preservar_design=req.preservar_design,
+            nome_materia=req.nome_materia,
+            nome_professor=req.nome_professor,
+            turma_codigo=req.turma_codigo,
+            incluir_slide_referencias=req.incluir_slide_referencias,
+        )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -318,6 +351,83 @@ def exportar_pptx_contrato(req: ExportarRequest):
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
         headers={"Content-Disposition": f'attachment; filename="{nome_saida}"'},
     )
+
+
+@app.post("/api/exportar/multiplos")
+def exportar_multiplos_decks(req: ExportarMultiplosRequest):
+    """Exporta múltiplos decks como 1 PPTX consolidado (com divisores) ou em .zip separado."""
+    if not req.decks:
+        raise HTTPException(400, "Nenhum deck informado para exportação.")
+
+    try:
+        if req.modo == "consolidado":
+            slides_consolidados: list[dict] = []
+            for idx, d in enumerate(req.decks, start=1):
+                ativos = [s for s in d.slides if s.decisao != "descartado"]
+                nome_modulo = Path(d.nome_arquivo).stem.replace("_", " ")
+                slides_consolidados.append(
+                    {
+                        "id": f"divisor-{d.deck_id}",
+                        "decisao": "aprovado",
+                        "titulo": f"Aula {idx}: {nome_modulo}",
+                        "topicos": [f"{len(ativos)} slides neste módulo ({d.nome_arquivo})"],
+                        "notas": f"Divisor automático do arquivo {d.nome_arquivo}",
+                        "motivo": "",
+                        "verificacao_manual": False,
+                        "referencias": [],
+                        "imagem_path": None,
+                        "alt_text": "",
+                    }
+                )
+                for s in d.slides:
+                    slides_consolidados.append(_slide_exportacao_para_pptx_dict(s))
+
+            conteudo = gerar_pptx_bytes(
+                slides=slides_consolidados,
+                tema_id=req.tema,
+                titulo_apresentacao=req.nome_materia or "Apresentação Consolidada",
+                subtitulo_apresentacao="Atualizada com AtualizaAula · PUCPR",
+                nome_materia=req.nome_materia,
+                nome_professor=req.nome_professor,
+                turma_codigo=req.turma_codigo,
+                incluir_slide_referencias=req.incluir_slide_referencias,
+            )
+            return Response(
+                content=conteudo,
+                media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                headers={"Content-Disposition": 'attachment; filename="apresentacao_consolidada.pptx"'},
+            )
+
+        # Modo zip: 1 PPTX por deck original
+        buf = io.BytesIO()
+        nomes_usados: set[str] = set()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for idx, d in enumerate(req.decks, start=1):
+                conteudo_deck = _gerar_bytes_deck(
+                    sessao_id=req.sessao_id,
+                    deck_id=d.deck_id,
+                    nome_arquivo=d.nome_arquivo,
+                    slides=d.slides,
+                    tema=req.tema,
+                    preservar_design=req.preservar_design,
+                    nome_materia=req.nome_materia,
+                    nome_professor=req.nome_professor,
+                    turma_codigo=req.turma_codigo,
+                    incluir_slide_referencias=req.incluir_slide_referencias,
+                )
+                nome_base = f"{Path(d.nome_arquivo).stem}_atualizado.pptx"
+                if nome_base in nomes_usados:
+                    nome_base = f"{idx}_{nome_base}"
+                nomes_usados.add(nome_base)
+                zf.writestr(nome_base, conteudo_deck)
+
+        return Response(
+            content=buf.getvalue(),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="apresentacoes_atualizadas.zip"'},
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 class ExportarPptxRequest(BaseModel):
@@ -438,6 +548,20 @@ async def upload_imagem_slide(
 def solicitar_aquisicao_biblioteca(req: SolicitacaoAquisicaoRequest):
     """Gera uma solicitação de aquisição para a biblioteca da PUCPR."""
     return analisador.gerar_solicitacao_aquisicao(req)
+
+
+@app.post("/api/slides/dividir", response_model=DividirSlideResponse)
+def dividir_slide(req: DividirSlideRequest):
+    """Divide um slide denso em 2 slides equilibrados (Gemini + fallback determinístico)."""
+    return analisador.dividir_slide_em_dois(req)
+
+
+@app.post("/api/links/verificar", response_model=VerificarLinksResponse)
+def verificar_links_antigos(req: VerificarLinksRequest):
+    """Verifica se URLs encontradas nos slides antigos ainda respondem (HTTP 2xx/3xx)."""
+    urls = list(req.urls) + link_checker.extrair_urls(req.textos)
+    resultados = link_checker.verificar_urls_em_lote(urls)
+    return VerificarLinksResponse(resultados=resultados)
 
 
 # --------------------------------------------------------------------------- autenticação, turmas e revisões (SQLite)

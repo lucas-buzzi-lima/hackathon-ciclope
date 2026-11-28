@@ -23,6 +23,8 @@ const state = {
   fontesSlide: {},
   // transbordo calculado por chave -> resultado da verificação de layout
   layoutSlide: {},
+  // links antigos verificados por chave -> { carregando, resultados }
+  linksSlide: {},
   solicitacoesAquisicao: {},
   tema: "pucpr",
   preservarDesign: false,
@@ -30,6 +32,7 @@ const state = {
   modoEnvio: "atualizar", // 'atualizar' | 'criar'
   usandoPlanoReaproveitado: false,
   dragSlideIndex: null,
+  filtroSidebar: "todos",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -624,8 +627,10 @@ function carregarAnalise(data) {
   state.revisaoSalvaId = null;
   state.deckIndex = 0;
   state.slideIndex = 0;
+  state.filtroSidebar = "todos";
   state.decisoes = {};
   state.edicoes = {};
+  state.linksSlide = {};
 
   data.decks.forEach((deck) => {
     deck.slides.forEach((slide) => {
@@ -1060,7 +1065,7 @@ function adicionarSlideEmBranco() {
     ilustracao_alt: null,
     ajustes_layout: [],
   };
-  const posInserir = Math.min(deck.slides.length, state.slideIndex + 1);
+  const posInserir = deck.slides.length ? Math.min(deck.slides.length, state.slideIndex + 1) : 0;
   deck.slides.splice(posInserir, 0, novoSlide);
   renumerarSlides(deck);
 
@@ -1070,55 +1075,128 @@ function adicionarSlideEmBranco() {
   state.fontesSlide[k] = { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO, manual: false };
   state.layoutSlide[k] = verificarTransbordoLocal("", [], FONTE_TITULO_PADRAO, FONTE_CORPO_PADRAO, false);
 
+  state.filtroSidebar = "todos";
   state.slideIndex = posInserir;
   renderListaSlidesNav();
   renderSlideAtual();
   refreshIcons();
   agendarAutoSave();
-  $("edit-sugerido-titulo").focus();
+  const inputTit = $("edit-sugerido-titulo");
+  if (inputTit) inputTit.focus();
 }
 
+function slideCorrespondeFiltro(deck, slide, filtro) {
+  if (filtro === "todos") return true;
+  const k = slideKey(deck.deck_id, slide.id);
+  const st = slide.status_analise;
+  if (filtro === "desatualizado") {
+    return st === "desatualizado" || st === "ambos";
+  }
+  if (filtro === "acessibilidade") {
+    return (
+      st === "acessibilidade" ||
+      st === "ambos" ||
+      Boolean(state.layoutSlide[k]?.transborda) ||
+      (slide.alertas_acessibilidade && slide.alertas_acessibilidade.length > 0)
+    );
+  }
+  if (filtro === "novos") {
+    return Boolean(slide.eh_novo);
+  }
+  return true;
+}
+
+window.definirFiltroSidebar = function (filtro) {
+  state.filtroSidebar = filtro;
+  renderListaSlidesNav();
+  refreshIcons();
+};
 function renderListaSlidesNav() {
   const deck = currentDeck();
   const nav = $("lista-slides-nav");
+  const filtrosEl = $("filtros-sidebar-slides");
   const mobileSel = $("select-slide-mobile");
 
-  let aprovados = 0;
-  nav.innerHTML = deck.slides
-    .map((s, idx) => {
-      const k = slideKey(deck.deck_id, s.id);
-      const dec = state.decisoes[k] || "aprovado";
-      if (dec === "aprovado") aprovados++;
-      const active = idx === state.slideIndex;
-      const st = nivelStatusSlide(s, state.layoutSlide[k]);
-      const numTxt = String(idx + 1).padStart(2, "0");
-      const titDisplay = (state.edicoes[k]?.titulo || s.sugerido.titulo || "Slide em branco");
-      return `
-        <div draggable="true"
-             ondragstart="onDragStartSlide(${idx})"
-             ondragover="onDragOverSlide(event)"
-             ondrop="onDropSlide(${idx})"
-             class="group flex items-center gap-1 rounded-lg transition ${active ? "bg-puc-suave" : "hover:bg-zinc-100"}">
-          <button type="button" onclick="selecionarSlide(${idx})"
-            class="flex-1 min-w-0 text-left px-2.5 py-2.5 flex items-center gap-2 ${active ? "text-puc-vinho font-semibold" : "text-puc-tinta"}">
-            <span class="w-2 h-2 rounded-full shrink-0 ${st.corPonto}" title="${escapeHtml(st.texto)}"></span>
-            <span class="text-sm text-puc-apoio shrink-0">${numTxt}</span>
-            <span class="text-sm truncate flex-1">${escapeHtml(titDisplay)}</span>
+  const opcoesFiltro = [
+    { id: "todos", label: "Todos" },
+    { id: "desatualizado", label: "Conteúdo" },
+    { id: "acessibilidade", label: "Acessibilidade" },
+    { id: "novos", label: "Novos" },
+  ];
+
+  if (filtrosEl) {
+    filtrosEl.innerHTML = opcoesFiltro
+      .map((op) => {
+        const qtd = deck.slides.filter((s) => slideCorrespondeFiltro(deck, s, op.id)).length;
+        const ativo = state.filtroSidebar === op.id;
+        return `
+          <button type="button" onclick="definirFiltroSidebar('${op.id}')"
+            class="px-2 py-1 rounded-md text-xs font-medium transition ${
+              ativo
+                ? "bg-puc-vinho text-white"
+                : "bg-zinc-100 text-puc-apoio hover:bg-zinc-200 hover:text-puc-tinta"
+            }">
+            ${op.label} <span class="${ativo ? "opacity-85" : "text-zinc-400"}">(${qtd})</span>
           </button>
-          <div class="flex items-center pr-1 opacity-70 group-hover:opacity-100">
-            <button type="button" onclick="moverSlide(${idx}, -1)" aria-label="Mover slide ${idx + 1} para cima" title="Mover para cima"
-              class="p-1 rounded hover:bg-zinc-200 text-puc-apoio disabled:opacity-25" ${idx === 0 ? "disabled" : ""}>
-              <i data-lucide="arrow-up"></i>
+        `;
+      })
+      .join("");
+  }
+
+  let aprovados = 0;
+  const itensFiltrados = [];
+  deck.slides.forEach((s, idx) => {
+    const k = slideKey(deck.deck_id, s.id);
+    const dec = state.decisoes[k] || "aprovado";
+    if (dec === "aprovado") aprovados++;
+    if (slideCorrespondeFiltro(deck, s, state.filtroSidebar)) {
+      itensFiltrados.push({ s, idx, k });
+    }
+  });
+
+  if (itensFiltrados.length === 0) {
+    nav.innerHTML = `
+      <div class="py-6 px-3 text-center space-y-2">
+        <p class="text-xs text-puc-apoio">Nenhum slide neste filtro.</p>
+        <button type="button" onclick="definirFiltroSidebar('todos')" class="text-xs font-semibold text-puc-vinho hover:underline">
+          Mostrar todos
+        </button>
+      </div>
+    `;
+  } else {
+    nav.innerHTML = itensFiltrados
+      .map(({ s, idx, k }) => {
+        const active = idx === state.slideIndex;
+        const st = nivelStatusSlide(s, state.layoutSlide[k]);
+        const numTxt = String(idx + 1).padStart(2, "0");
+        const titDisplay = state.edicoes[k]?.titulo || s.sugerido.titulo || "Slide em branco";
+        return `
+          <div draggable="true"
+               ondragstart="onDragStartSlide(${idx})"
+               ondragover="onDragOverSlide(event)"
+               ondrop="onDropSlide(${idx})"
+               class="group flex items-center gap-1 rounded-lg transition ${active ? "bg-puc-suave" : "hover:bg-zinc-100"}">
+            <button type="button" onclick="selecionarSlide(${idx})"
+              class="flex-1 min-w-0 text-left px-2.5 py-2.5 flex items-center gap-2 ${active ? "text-puc-vinho font-semibold" : "text-puc-tinta"}">
+              <span class="w-2 h-2 rounded-full shrink-0 ${st.corPonto}" title="${escapeHtml(st.texto)}"></span>
+              <span class="text-sm text-puc-apoio shrink-0">${numTxt}</span>
+              <span class="text-sm truncate flex-1">${escapeHtml(titDisplay)}</span>
             </button>
-            <button type="button" onclick="moverSlide(${idx}, 1)" aria-label="Mover slide ${idx + 1} para baixo" title="Mover para baixo"
-              class="p-1 rounded hover:bg-zinc-200 text-puc-apoio disabled:opacity-25" ${idx === deck.slides.length - 1 ? "disabled" : ""}>
-              <i data-lucide="arrow-down"></i>
-            </button>
+            <div class="flex items-center pr-1 opacity-70 group-hover:opacity-100">
+              <button type="button" onclick="moverSlide(${idx}, -1)" aria-label="Mover slide ${idx + 1} para cima" title="Mover para cima"
+                class="p-1 rounded hover:bg-zinc-200 text-puc-apoio disabled:opacity-25" ${idx === 0 ? "disabled" : ""}>
+                <i data-lucide="arrow-up"></i>
+              </button>
+              <button type="button" onclick="moverSlide(${idx}, 1)" aria-label="Mover slide ${idx + 1} para baixo" title="Mover para baixo"
+                class="p-1 rounded hover:bg-zinc-200 text-puc-apoio disabled:opacity-25" ${idx === deck.slides.length - 1 ? "disabled" : ""}>
+                <i data-lucide="arrow-down"></i>
+              </button>
+            </div>
           </div>
-        </div>
-      `;
-    })
-    .join("");
+        `;
+      })
+      .join("");
+  }
 
   if (mobileSel) {
     mobileSel.innerHTML = deck.slides
@@ -1136,11 +1214,99 @@ window.selecionarSlide = function (idx) {
   refreshIcons();
 };
 
+function extrairUrlsOriginais(slide) {
+  if (!slide || !slide.original) return [];
+  const textos = [
+    slide.original.titulo || "",
+    ...(slide.original.topicos || []),
+    slide.original.notas || "",
+  ];
+  const encontradas = [];
+  const vistas = new Set();
+  const re = /https?:\/\/[^\s<>"'\])]+/gi;
+  textos.forEach((txt) => {
+    const matches = txt.match(re) || [];
+    matches.forEach((m) => {
+      const limpa = m.replace(/[.,;:!?)]+$/, "");
+      if (limpa && !vistas.has(limpa)) {
+        vistas.add(limpa);
+        encontradas.push(limpa);
+      }
+    });
+  });
+  return encontradas;
+}
+
+function renderBlocoLinksAntigos(k) {
+  const info = state.linksSlide[k];
+  if (!info) return "";
+  if (info.carregando) {
+    return `<div class="mt-3 pt-3 border-t border-zinc-200 text-xs text-puc-apoio">Verificando links do slide original…</div>`;
+  }
+  const resultados = info.resultados || [];
+  if (!resultados.length) return "";
+  const itens = resultados
+    .map((r) => {
+      const badge = r.ok
+        ? `<span class="text-emerald-700 font-semibold shrink-0">Ativo (${r.status_code || 200})</span>`
+        : `<span class="text-red-700 font-semibold shrink-0">Link quebrado (${escapeHtml(r.erro || String(r.status_code || "erro"))})</span>`;
+      return `
+        <li class="flex items-center justify-between gap-2 text-xs">
+          <a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer" class="truncate text-puc-vinho underline">${escapeHtml(r.url)}</a>
+          ${badge}
+        </li>
+      `;
+    })
+    .join("");
+  return `
+    <div class="mt-3 pt-3 border-t border-zinc-200 space-y-1.5">
+      <p class="text-xs font-semibold text-puc-tinta">Verificação de links antigos:</p>
+      <ul class="space-y-1">${itens}</ul>
+    </div>
+  `;
+}
+
+async function verificarLinksSlideSeNecessario(deck, slide) {
+  const k = slideKey(deck.deck_id, slide.id);
+  if (state.linksSlide[k]) return;
+  const urls = extrairUrlsOriginais(slide);
+  if (!urls.length) return;
+
+  state.linksSlide[k] = { carregando: true, resultados: [] };
+  const atual = currentSlide();
+  if (atual && atual.id === slide.id) {
+    $("painel-original-conteudo").innerHTML = renderDiffOriginal(slide, state.edicoes[k]);
+  }
+
+  try {
+    const res = await fetch("/api/links/verificar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ urls }),
+    });
+    const data = await res.json();
+    state.linksSlide[k] = {
+      carregando: false,
+      resultados: res.ok ? (data.resultados || []) : [],
+    };
+  } catch (_) {
+    state.linksSlide[k] = { carregando: false, resultados: [] };
+  }
+
+  const aindaAtual = currentSlide();
+  const deckAtual = currentDeck();
+  if (aindaAtual && deckAtual && slideKey(deckAtual.deck_id, aindaAtual.id) === k) {
+    $("painel-original-conteudo").innerHTML = renderDiffOriginal(aindaAtual, state.edicoes[k]);
+  }
+}
+
 function renderDiffOriginal(slide, ed) {
   if (!slide.original) {
     return `<p class="text-sm text-puc-apoio">Este slide não existia no material original. Foi sugerido para cobrir uma lacuna do Plano de Ensino.</p>`;
   }
 
+  const deck = currentDeck();
+  const k = deck ? slideKey(deck.deck_id, slide.id) : "";
   const titMudou = (slide.original.titulo || "").trim() !== (ed.titulo || "").trim();
   const topicosSugSet = new Set((ed.topicos || []).map((t) => t.trim().toLowerCase()));
   const imgsOrig = (slide.original.imagens || []).filter((im) => im.url);
@@ -1161,6 +1327,7 @@ function renderDiffOriginal(slide, ed) {
       </div>
     ` : ""}
     ${slide.original.notas ? `<p class="text-sm text-puc-apoio pt-2">Notas: ${renderTextoExpansivel(slide.original.notas)}</p>` : ""}
+    ${k ? renderBlocoLinksAntigos(k) : ""}
   `;
 }
 
@@ -1212,15 +1379,26 @@ function atualizarPreviewEVerificacaoLayout() {
 
   const banner = $("banner-layout-alerta");
   const bannerTxt = $("banner-layout-texto");
+  const btnDividir = $("btn-dividir-slide");
+  const temExcessoTexto = (slide.alertas_acessibilidade || []).some((a) => a.tipo === "excesso_texto");
+  const slideDenso = Boolean(layoutRes.sugerir_dividir || layoutRes.transborda || temExcessoTexto || (ed.topicos || []).length >= 6);
+
   const msgs = [];
   if (layoutRes.transborda) msgs.push(layoutRes.mensagem);
   if (slide.ajustes_layout && slide.ajustes_layout.length) msgs.push(...slide.ajustes_layout);
+  if (slideDenso && !layoutRes.transborda) {
+    msgs.push("Slide com excesso de texto/tópicos. Você pode dividi-lo em 2 slides para melhorar a legibilidade.");
+  }
 
   if (msgs.length) {
     banner.classList.remove("hidden");
     bannerTxt.innerHTML = msgs.map((m) => `<p>${escapeHtml(m)}</p>`).join("");
   } else {
     banner.classList.add("hidden");
+  }
+
+  if (btnDividir) {
+    btnDividir.classList.toggle("hidden", !slideDenso);
   }
 
   // Atualiza ponto de status na sidebar e badge único do topo
@@ -1242,8 +1420,9 @@ function renderSlideAtual() {
   $("slide-numero-badge").textContent = slide.eh_novo ? "Novo slide sugerido" : `Slide ${slide.numero}`;
   $("slide-decisao-texto").textContent = DECISAO_LABEL[dec] || dec;
 
-  // Coluna Original (com diff)
+  // Coluna Original (com diff e link checker)
   $("painel-original-conteudo").innerHTML = renderDiffOriginal(slide, ed);
+  verificarLinksSlideSeNecessario(deck, slide);
 
   // Campos editáveis
   $("edit-sugerido-titulo").value = ed.titulo;
@@ -1482,6 +1661,7 @@ function setupStep2() {
   $("select-deck").addEventListener("change", (e) => {
     state.deckIndex = Number(e.target.value);
     state.slideIndex = 0;
+    state.filtroSidebar = "todos";
     renderStep2();
   });
 
@@ -1644,7 +1824,140 @@ function setupStep2() {
     }
   });
 
+  $("btn-dividir-slide").addEventListener("click", async () => {
+    const deck = currentDeck();
+    const slide = currentSlide();
+    if (!deck || !slide) return;
+    const k = slideKey(deck.deck_id, slide.id);
+    const ed = state.edicoes[k];
+
+    const btn = $("btn-dividir-slide");
+    btn.disabled = true;
+    btn.textContent = "Dividindo…";
+    try {
+      const res = await fetch("/api/slides/dividir", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          titulo: ed.titulo,
+          topicos: ed.topicos,
+          notas: ed.notas,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Falha ao dividir slide.");
+
+      // Atualiza slide atual com parte 1
+      state.edicoes[k] = {
+        titulo: data.parte_1.titulo,
+        topicos: [...(data.parte_1.topicos || [])],
+        notas: data.parte_1.notas || "",
+      };
+      slide.sugerido = { ...slide.sugerido, ...state.edicoes[k] };
+      slide.alertas_acessibilidade = (slide.alertas_acessibilidade || []).filter((a) => a.tipo !== "excesso_texto");
+      if (slide.status_analise === "acessibilidade" && slide.alertas_acessibilidade.length === 0) {
+        slide.status_analise = "ok";
+      }
+
+      // Cria novo slide logo após o atual com parte 2
+      const novoId = `${slide.id}-p2-${Date.now().toString(36).slice(-4)}`;
+      const novoSlide = {
+        id: novoId,
+        numero: slide.numero + 1,
+        eh_novo: true,
+        status_analise: "ok",
+        original: null,
+        sugerido: {
+          titulo: data.parte_2.titulo,
+          topicos: [...(data.parte_2.topicos || [])],
+          notas: data.parte_2.notas || "",
+          imagens: [],
+        },
+        justificativa: `Continuação gerada ao dividir o slide "${ed.titulo}" para melhorar a legibilidade.`,
+        alteracoes: [],
+        alertas_acessibilidade: [],
+        fontes: [],
+        ilustracao_url: null,
+        ilustracao_alt: null,
+        ajustes_layout: [],
+      };
+
+      deck.slides.splice(state.slideIndex + 1, 0, novoSlide);
+      renumerarSlides(deck);
+      const k2 = slideKey(deck.deck_id, novoId);
+      state.decisoes[k2] = "aprovado";
+      state.edicoes[k2] = {
+        titulo: novoSlide.sugerido.titulo,
+        topicos: [...novoSlide.sugerido.topicos],
+        notas: novoSlide.sugerido.notas,
+      };
+      state.fontesSlide[k2] = { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO, manual: false };
+      state.layoutSlide[k2] = verificarTransbordoLocal(
+        novoSlide.sugerido.titulo,
+        novoSlide.sugerido.topicos,
+        FONTE_TITULO_PADRAO,
+        FONTE_CORPO_PADRAO,
+        false
+      );
+
+      renderListaSlidesNav();
+      renderSlideAtual();
+      refreshIcons();
+      agendarAutoSave();
+      showAlert(
+        `Slide dividido em "${data.parte_1.titulo}" e "${data.parte_2.titulo}".`,
+        "success"
+      );
+    } catch (err) {
+      showAlert(`Erro ao dividir slide: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = `<i data-lucide="scissors"></i> Dividir em 2 slides`;
+      refreshIcons();
+    }
+  });
+
   $("btn-ir-exportar").addEventListener("click", () => goToStep(3));
+
+  document.addEventListener("keydown", (e) => {
+    if (state.step !== 2 || !state.analise) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    const tag = (document.activeElement?.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) {
+      return;
+    }
+
+    const modalAq = $("modal-aquisicao");
+    const modalAuth = $("modal-auth");
+    if ((modalAq && !modalAq.classList.contains("hidden")) || (modalAuth && !modalAuth.classList.contains("hidden"))) {
+      return;
+    }
+
+    const deck = currentDeck();
+    if (!deck || !deck.slides.length) return;
+
+    if (e.key === "ArrowLeft") {
+      if (state.slideIndex > 0) {
+        e.preventDefault();
+        selecionarSlide(state.slideIndex - 1);
+      }
+    } else if (e.key === "ArrowRight") {
+      if (state.slideIndex < deck.slides.length - 1) {
+        e.preventDefault();
+        selecionarSlide(state.slideIndex + 1);
+      }
+    } else if (e.key === "a" || e.key === "A") {
+      e.preventDefault();
+      $("btn-decisao-aprovar").click();
+    } else if (e.key === "m" || e.key === "M") {
+      e.preventDefault();
+      $("btn-decisao-original").click();
+    } else if (e.key === "d" || e.key === "D") {
+      e.preventDefault();
+      $("btn-decisao-descartar").click();
+    }
+  });
 }
 
 // ==================== ETAPA 3 ====================
@@ -1688,6 +2001,11 @@ function renderStep3() {
     chkPres.disabled = false;
     if (lblPres) lblPres.classList.remove("opacity-60", "cursor-not-allowed");
     if (descPres) descPres.textContent = "Em PPTX, preserva o template original evitando sobrepor imagens. Em PDF, converte em PPTX editável preservando fundo/logos e ajustando o contraste real do texto.";
+  }
+
+  const boxMulti = $("box-modo-multiplos");
+  if (boxMulti) {
+    boxMulti.classList.toggle("hidden", state.analise.decks.length <= 1);
   }
 
   atualizarCardsTema();
@@ -1772,6 +2090,30 @@ function setupStep3() {
   $("btn-baixar-pptx").addEventListener("click", () => {
     const deck = currentDeck();
     if (!deck) return;
+
+    const multiDecks = state.analise.decks.length > 1;
+    const modoSel = document.querySelector('input[name="modo-multiplos"]:checked')?.value || "atual";
+
+    if (multiDecks && (modoSel === "consolidado" || modoSel === "zip")) {
+      const nomeArq = modoSel === "zip" ? "apresentacoes_atualizadas.zip" : "apresentacao_consolidada.pptx";
+      baixarArquivo("/api/exportar/multiplos", {
+        sessao_id: state.analise.sessao_id,
+        modo: modoSel,
+        tema: state.tema,
+        preservar_design: state.preservarDesign,
+        nome_materia: $("export-materia").value.trim(),
+        nome_professor: $("export-professor").value.trim(),
+        turma_codigo: $("export-turma").value.trim(),
+        incluir_slide_referencias: $("chk-slide-referencias").checked,
+        decks: state.analise.decks.map((d) => ({
+          deck_id: d.deck_id,
+          nome_arquivo: d.nome_arquivo,
+          slides: buildSlidesExportacao(d),
+        })),
+      }, nomeArq);
+      return;
+    }
+
     baixarArquivo("/api/exportar", {
       sessao_id: state.analise.sessao_id,
       deck_id: deck.deck_id,

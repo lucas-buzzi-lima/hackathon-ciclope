@@ -349,12 +349,16 @@
             <span class="text-sm font-semibold text-puc-tinta">Slides</span>
             <span id="contador-decisoes" class="text-sm text-puc-apoio"></span>
           </div>
-          <div id="lista-slides-nav" class="space-y-1 max-h-[60vh] overflow-y-auto pr-1"></div>
-          <div class="pt-3 border-t border-zinc-200">
+          <div id="filtros-sidebar-slides" class="flex flex-wrap gap-1.5 px-0.5" role="group" aria-label="Filtrar slides"></div>
+          <div id="lista-slides-nav" class="space-y-1 max-h-[56vh] overflow-y-auto pr-1"></div>
+          <div class="pt-3 border-t border-zinc-200 space-y-2.5">
             <button id="btn-adicionar-slide" type="button" class="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta transition">
               <i data-lucide="plus"></i>
               Adicionar slide
             </button>
+            <p class="text-xs text-puc-apoio leading-relaxed px-0.5">
+              Atalhos: <kbd class="px-1 py-0.5 bg-zinc-100 border border-zinc-300 rounded text-[11px]">←</kbd> <kbd class="px-1 py-0.5 bg-zinc-100 border border-zinc-300 rounded text-[11px]">→</kbd> navegar · <kbd class="px-1 py-0.5 bg-zinc-100 border border-zinc-300 rounded text-[11px]">A</kbd> aprovar · <kbd class="px-1 py-0.5 bg-zinc-100 border border-zinc-300 rounded text-[11px]">M</kbd> original · <kbd class="px-1 py-0.5 bg-zinc-100 border border-zinc-300 rounded text-[11px]">D</kbd> remover
+            </p>
           </div>
         </aside>
 
@@ -381,9 +385,15 @@
           </div>
 
           <!-- Aviso de transbordo de texto ou ajuste de layout (Item 2.4 e 2.5) -->
-          <div id="banner-layout-alerta" class="hidden rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex items-start gap-2.5">
-            <i data-lucide="alert-triangle" class="mt-0.5 text-amber-700"></i>
-            <div id="banner-layout-texto" class="space-y-1"></div>
+          <div id="banner-layout-alerta" class="hidden rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-start gap-2.5">
+              <i data-lucide="alert-triangle" class="mt-0.5 text-amber-700 shrink-0"></i>
+              <div id="banner-layout-texto" class="space-y-1"></div>
+            </div>
+            <button id="btn-dividir-slide" type="button" class="hidden shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-900 hover:bg-amber-950 text-white transition disabled:opacity-50">
+              <i data-lucide="scissors"></i>
+              Dividir em 2 slides
+            </button>
           </div>
 
           <!-- Comparação Original x Proposta (duas colunas separadas por espaço/divisor, sem cards aninhados) -->
@@ -612,6 +622,34 @@
                 </div>
                 <div class="font-semibold text-sm text-puc-tinta">Alto Contraste</div>
                 <p class="text-sm text-puc-apoio">Fundo preto e contraste máximo para acessibilidade.</p>
+              </label>
+            </div>
+          </div>
+
+          <!-- Opção de exportação para múltiplos decks (visível quando há 2+ arquivos) -->
+          <div id="box-modo-multiplos" class="hidden pt-6 border-t border-zinc-200 space-y-3">
+            <h3 class="font-editorial text-lg font-bold text-puc-tinta">Múltiplas apresentações detectadas</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+              <label class="flex items-start gap-2.5 p-3 rounded-xl border border-zinc-300 cursor-pointer hover:border-puc-vinho bg-white">
+                <input type="radio" name="modo-multiplos" value="consolidado" class="mt-0.5 accent-puc-vinho" checked>
+                <span>
+                  <strong class="block text-puc-tinta">1 PPTX consolidado</strong>
+                  <span class="text-xs text-puc-apoio">Tudo unido com slides divisores por aula</span>
+                </span>
+              </label>
+              <label class="flex items-start gap-2.5 p-3 rounded-xl border border-zinc-300 cursor-pointer hover:border-puc-vinho bg-white">
+                <input type="radio" name="modo-multiplos" value="zip" class="mt-0.5 accent-puc-vinho">
+                <span>
+                  <strong class="block text-puc-tinta">Separado em .zip</strong>
+                  <span class="text-xs text-puc-apoio">1 arquivo PPTX para cada deck original</span>
+                </span>
+              </label>
+              <label class="flex items-start gap-2.5 p-3 rounded-xl border border-zinc-300 cursor-pointer hover:border-puc-vinho bg-white">
+                <input type="radio" name="modo-multiplos" value="atual" class="mt-0.5 accent-puc-vinho">
+                <span>
+                  <strong class="block text-puc-tinta">Apenas o deck atual</strong>
+                  <span class="text-xs text-puc-apoio">Baixar somente o arquivo em revisão</span>
+                </span>
               </label>
             </div>
           </div>
