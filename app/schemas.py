@@ -144,6 +144,7 @@ class RelatorioRequest(BaseModel):
     score_acessibilidade_antes: int = Field(ge=0, le=100)
     cobertura_plano: CoberturaPlano | None = None
     slides: list[SlideExportacao]
+    solicitacoes_aquisicao: list["SolicitacaoAquisicaoResponse"] = Field(default_factory=list)
 
 
 class IlustrarRequest(BaseModel):

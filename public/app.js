@@ -741,6 +741,7 @@ function setupStep3() {
       score_acessibilidade_antes: deck.score_acessibilidade_antes,
       cobertura_plano: state.analise.cobertura_plano,
       slides: buildSlidesExportacao(deck),
+      solicitacoes_aquisicao: Object.values(state.solicitacoesAquisicao),
     }, `relatorio_curadoria.${ext}`);
   };
 

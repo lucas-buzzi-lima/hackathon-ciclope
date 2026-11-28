@@ -14,12 +14,14 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app import analisador, extrator, ia
+from app import analisador, extrator, ia, ilustrador
 from app.gerador_pptx import gerar_pptx_bytes
 from app.relatorio import gerar_relatorio_html, gerar_relatorio_markdown
 from app.schemas import (
     AnaliseResponse,
     ExportarRequest,
+    IlustrarRequest,
+    IlustrarResponse,
     RelatorioRequest,
     SlideExportacao,
     SolicitacaoAquisicaoRequest,
@@ -29,7 +31,9 @@ from app.temas import TEMA_PADRAO, listar_temas
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 PUBLIC = BASE_DIR / "public"
+SAIDA_DIR = BASE_DIR / "saida"
 EXEMPLO_JSON = BASE_DIR / "exemplos" / "resposta_exemplo.json"
+SAIDA_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="AtualizaAula — Hackathon IA PUCPR")
 
@@ -58,6 +62,8 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
             if f.tipo == "verificacao_manual":
                 verificacao_manual = True
 
+    imagem_local = ilustrador.resolver_caminho_ilustracao(slide.ilustracao_url)
+
     return {
         "id": slide.id,
         "decisao": slide.decisao,
@@ -67,6 +73,7 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
         "motivo": " | ".join(motivos),
         "verificacao_manual": verificacao_manual,
         "referencias": referencias,
+        "imagem_path": str(imagem_local) if imagem_local else None,
         "alt_text": slide.ilustracao_alt or "",
     }
 
@@ -104,6 +111,7 @@ def _relatorio_request_para_dados(req: RelatorioRequest) -> dict:
         "alertas_acessibilidade": [
             f"Score de acessibilidade antes da atualização: {req.score_acessibilidade_antes}/100"
         ],
+        "solicitacoes_aquisicao": [s.model_dump() for s in req.solicitacoes_aquisicao],
     }
 
 
@@ -292,6 +300,18 @@ def exportar_relatorio(req: ExportarRelatorioRequest):
     raise HTTPException(400, "Formato inválido. Use 'html' ou 'md'.")
 
 
+# --------------------------------------------------------------------------- ilustrações sob demanda (Fatia 4)
+
+
+@app.post("/api/ilustrar", response_model=IlustrarResponse)
+def ilustrar_slide(req: IlustrarRequest):
+    """Gera uma ilustração didática sob demanda para 1 slide usando Nano Banana 2 (app/ia.py)."""
+    try:
+        return ilustrador.gerar_ilustracao_slide(req)
+    except Exception as exc:
+        raise HTTPException(500, f"Falha ao gerar ilustração: {exc}") from exc
+
+
 # --------------------------------------------------------------------------- biblioteca PUCPR
 
 
@@ -309,4 +329,5 @@ def inicio():
     return FileResponse(PUBLIC / "index.html")
 
 
+app.mount("/saida", StaticFiles(directory=SAIDA_DIR), name="saida")
 app.mount("/", StaticFiles(directory=PUBLIC), name="public")
