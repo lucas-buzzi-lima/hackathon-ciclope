@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from app import ia
 from app.gerador_pptx import gerar_pptx_bytes
 from app.relatorio import gerar_relatorio_html, gerar_relatorio_markdown
+from app.schemas import SolicitacaoAquisicaoRequest, SolicitacaoAquisicaoResponse
 from app.temas import TEMA_PADRAO, listar_temas
 
 PUBLIC = Path(__file__).resolve().parent.parent / "public"
@@ -95,6 +96,35 @@ def exportar_relatorio(req: ExportarRelatorioRequest):
             headers={"Content-Disposition": 'attachment; filename="relatorio-curadoria.md"'},
         )
     raise HTTPException(400, "Formato inválido. Use 'html' ou 'md'.")
+
+
+@app.post("/api/biblioteca/solicitar-aquisicao", response_model=SolicitacaoAquisicaoResponse)
+def solicitar_aquisicao_biblioteca(req: SolicitacaoAquisicaoRequest):
+    """Gera uma solicitação de aquisição para a biblioteca da PUCPR."""
+    try:
+        from app import analisador  # type: ignore
+
+        return analisador.gerar_solicitacao_aquisicao(req)
+    except ImportError:
+        autor = req.autor_ou_instituicao.strip() or "Autor não informado"
+        unidade = req.unidade_plano.strip() or "Unidade do Plano de Ensino"
+        motivo = req.motivo_uso_aula.strip() or "Uso didático em disciplina."
+        justificativa = f"Obra '{req.titulo_obra}' ({autor}) recomendada para {unidade}: {motivo}"
+        texto_copiar = (
+            f"Solicitação de Aquisição — Biblioteca PUCPR\n"
+            f"Obra: {req.titulo_obra}\n"
+            f"Autor/Instituição: {autor}\n"
+            f"Unidade/Plano: {unidade}\n"
+            f"Justificativa: {motivo}"
+        )
+        return SolicitacaoAquisicaoResponse(
+            titulo_obra=req.titulo_obra,
+            onde_adquirir="verificacao_manual (módulo analisador indisponível nesta branch)",
+            url_aquisicao=None,
+            justificativa_pedagogica=justificativa,
+            verificada=False,
+            texto_pronto_copiar=texto_copiar,
+        )
 
 
 @app.get("/")

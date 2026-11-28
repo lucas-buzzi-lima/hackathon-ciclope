@@ -73,6 +73,17 @@ def gerar_relatorio_markdown(dados: dict) -> str:
     else:
         linhas.append("- Nenhum alerta pendente.")
 
+    solicitacoes = dados.get("solicitacoes_aquisicao") or []
+    if solicitacoes:
+        linhas.extend(["", "## Solicitações de Aquisição (Biblioteca)", ""])
+        for sol in solicitacoes:
+            obra = str(sol.get("titulo_obra") or "-")
+            onde = str(sol.get("onde_adquirir") or "-")
+            url = str(sol.get("url_aquisicao") or "").strip()
+            just = str(sol.get("justificativa_pedagogica") or "-")
+            linhas.append(f"- **{obra}** — {onde}" + (f" ([link]({url}))" if url else ""))
+            linhas.append(f"  - Justificativa: {just}")
+
     return "\n".join(linhas).strip() + "\n"
 
 
@@ -131,6 +142,19 @@ def gerar_relatorio_html(dados: dict) -> str:
 
     itens_alertas = "".join(f"<li>{escape(str(a))}</li>" for a in alertas) or "<li>Nenhum alerta pendente.</li>"
 
+    solicitacoes = dados.get("solicitacoes_aquisicao") or []
+    secao_aquisicao = ""
+    if solicitacoes:
+        itens_sol = ""
+        for sol in solicitacoes:
+            obra = escape(str(sol.get("titulo_obra") or "-"))
+            onde = escape(str(sol.get("onde_adquirir") or "-"))
+            url = str(sol.get("url_aquisicao") or "").strip()
+            just = escape(str(sol.get("justificativa_pedagogica") or "-"))
+            link_html = f" (<a href='{escape(url)}' target='_blank' rel='noopener'>link</a>)" if url else ""
+            itens_sol += f"<li><strong>{obra}</strong> — {onde}{link_html}<br /><small>{just}</small></li>"
+        secao_aquisicao = f"<h2>Solicitações de Aquisição (Biblioteca)</h2><ul>{itens_sol}</ul>"
+
     return f"""<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -159,6 +183,7 @@ def gerar_relatorio_html(dados: dict) -> str:
   {blocos_slides}
   <h2>Alertas de Acessibilidade</h2>
   <ul>{itens_alertas}</ul>
+  {secao_aquisicao}
 </body>
 </html>
 """

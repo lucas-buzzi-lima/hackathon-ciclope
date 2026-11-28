@@ -16,6 +16,13 @@ class Fonte(BaseModel):
     url: str | None = None
     tipo: Literal["web_verificada", "plano_ensino", "verificacao_manual"]
     trecho_evidencia: str | None = None
+    status_biblioteca: Literal[
+        "plano_ensino",
+        "pendente_conferencia",
+        "no_acervo",
+        "solicitar_aquisicao",
+    ] = "pendente_conferencia"
+    url_busca_biblioteca: str | None = None
 
 
 class AlteracaoSugerida(BaseModel):
@@ -152,3 +159,20 @@ class IlustrarResponse(BaseModel):
     slide_id: str
     ilustracao_url: str
     ilustracao_alt: str
+
+
+class SolicitacaoAquisicaoRequest(BaseModel):
+    titulo_obra: str
+    autor_ou_instituicao: str = ""
+    unidade_plano: str = ""
+    motivo_uso_aula: str = ""
+    plano_ensino_resumo: str = ""
+
+
+class SolicitacaoAquisicaoResponse(BaseModel):
+    titulo_obra: str
+    onde_adquirir: str
+    url_aquisicao: str | None = None
+    justificativa_pedagogica: str
+    verificada: bool = True
+    texto_pronto_copiar: str
