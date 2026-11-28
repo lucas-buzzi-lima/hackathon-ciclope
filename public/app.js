@@ -218,9 +218,9 @@ function renderMatrizCobertura() {
   card.classList.remove("hidden");
 
   $("cobertura-percentual").textContent = `${cob.percentual_cobertura}%`;
-  $("cobertura-cobertos").textContent = `${cob.cobertos} cobertos`;
-  $("cobertura-parciais").textContent = `${cob.parciais} parciais`;
-  $("cobertura-ausentes").textContent = `${cob.ausentes} ausentes`;
+  $("cobertura-cobertos").textContent = `${cob.cobertos} ${cob.cobertos <= 1 ? "coberto" : "cobertos"}`;
+  $("cobertura-parciais").textContent = `${cob.parciais} ${cob.parciais <= 1 ? "parcial" : "parciais"}`;
+  $("cobertura-ausentes").textContent = `${cob.ausentes} ${cob.ausentes <= 1 ? "ausente" : "ausentes"}`;
 
   const statusBadge = {
     coberto: "bg-emerald-50 text-emerald-700 border-emerald-200",
