@@ -1928,9 +1928,8 @@ function setupStep2() {
       return;
     }
 
-    const modalAq = $("modal-aquisicao");
-    const modalAuth = $("modal-auth");
-    if ((modalAq && !modalAq.classList.contains("hidden")) || (modalAuth && !modalAuth.classList.contains("hidden"))) {
+    const modais = ["modal-aquisicao", "modal-login", "modal-turma", "modal-status"];
+    if (modais.some((id) => { const el = $(id); return el && !el.classList.contains("hidden"); })) {
       return;
     }
 
