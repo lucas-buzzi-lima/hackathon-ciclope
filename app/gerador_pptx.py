@@ -14,7 +14,15 @@ from pptx.util import Inches, Pt
 
 from app.acessibilidade import razao_contraste
 from app.temas import TEMA_PADRAO, TemaSlide, obter_tema
-from app.verificador_layout import verificar_transbordo_slide
+from app.verificador_layout import (
+    ALTURA_CORPO_IN,
+    FONTE_MINIMA_ABSOLUTA,
+    LARGURA_CORPO_COM_IMG_IN,
+    LARGURA_CORPO_SEM_IMG_IN,
+    dividir_topicos_para_caixa,
+    limpar_marcador_e_nivel,
+    verificar_transbordo_slide,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 LOGO_DIR = BASE_DIR / "logo"
@@ -186,6 +194,27 @@ def _adicionar_imagem_com_alt_text(
         pic._element._nvXxPr.cNvPr.set("descr", alt_text)
 
 
+def _preencher_paragrafos_limpos(tf, itens: list[str], tema: TemaSlide, tamanho_pt: int, cor_rgb: RGBColor) -> None:
+    """Insere tópicos sem marcadores duplicados, aplicando recuo de nível 1 em subitens (Item 7)."""
+    tf.clear()
+    tf.word_wrap = True
+    idx_p = 0
+    for bruto in itens:
+        texto, nivel = limpar_marcador_e_nivel(bruto)
+        if not texto:
+            continue
+        p = tf.paragraphs[0] if idx_p == 0 else tf.add_paragraph()
+        idx_p += 1
+        p.level = nivel
+        prefixo = "    ◦  " if nivel == 1 else "•  "
+        p.text = f"{prefixo}{texto}"
+        p.space_after = Pt(12 if nivel == 1 else 14)
+        p.line_spacing = 1.2
+        p.font.name = tema.fonte_corpo
+        p.font.size = Pt(max(FONTE_MINIMA_ABSOLUTA, tamanho_pt - (1 if nivel == 1 else 0)))
+        p.font.color.rgb = cor_rgb
+
+
 def _adicionar_slide_conteudo(
     prs: Presentation,
     numero: int,
@@ -194,25 +223,13 @@ def _adicionar_slide_conteudo(
     tema: TemaSlide,
     *,
     rodape_contexto: str = "",
-) -> None:
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
-    _aplicar_fundo(slide, tema)
-
-    # Barra superior fina do tema
-    topo = slide.shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), SLIDE_LARGURA, Inches(0.12)
-    )
-    topo.fill.solid()
-    topo.fill.fore_color.rgb = _rgb(tema.cor_destaque)
-    topo.line.fill.background()
-
-    # Logo discreta PUCPR no canto superior direito
-    _inserir_logo(slide, tema, left=Inches(11.45), top=Inches(0.32), height=Inches(0.55))
-
-    titulo = str(slide_dados.get("titulo") or f"Slide {numero}")
+) -> int:
+    """Adiciona 1 slide de conteúdo (ou 2 com continuação automática se exceder a caixa em 18pt)."""
+    titulo_base = str(slide_dados.get("titulo") or f"Slide {numero}")
     topicos = slide_dados.get("topicos") or []
     if isinstance(topicos, str):
         topicos = [linha for linha in topicos.splitlines() if linha.strip()]
+    itens_todos = [t for t in topicos if str(t).strip()]
 
     imagem_path = slide_dados.get("imagem_path")
     imagem_bytes = slide_dados.get("imagem_bytes")
@@ -220,73 +237,94 @@ def _adicionar_slide_conteudo(
 
     tamanho_tit = int(slide_dados.get("tamanho_titulo_pt") or tema.tamanho_titulo)
     tamanho_corp = int(slide_dados.get("tamanho_corpo_pt") or tema.tamanho_corpo)
+    largura_util = LARGURA_CORPO_COM_IMG_IN if tem_imagem else LARGURA_CORPO_SEM_IMG_IN
 
-    caixa_titulo = slide.shapes.add_textbox(Inches(0.75), Inches(0.36), Inches(10.4), Inches(1.05))
-    tf_titulo = caixa_titulo.text_frame
-    tf_titulo.word_wrap = True
-    p_titulo = tf_titulo.paragraphs[0]
-    p_titulo.text = titulo
-    p_titulo.font.name = tema.fonte_titulo
-    p_titulo.font.size = Pt(tamanho_tit)
-    p_titulo.font.bold = True
-    p_titulo.font.color.rgb = _rgb(tema.cor_titulo)
-
-    linha = slide.shapes.add_shape(
-        MSO_SHAPE.RECTANGLE, Inches(0.75), Inches(1.44), Inches(2.2), Inches(0.06)
-    )
-    linha.fill.solid()
-    linha.fill.fore_color.rgb = _rgb(tema.cor_destaque)
-    linha.line.fill.background()
-
-    # Cartão de conteúdo moderno
-    largura_card = Inches(6.75) if tem_imagem else Inches(11.8)
-    card = slide.shapes.add_shape(
-        MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.75), Inches(1.75), largura_card, Inches(4.9)
-    )
-    card.fill.solid()
-    card.fill.fore_color.rgb = _cor_card(tema)
-    card.line.color.rgb = _rgb(tema.cor_borda)
-    card.line.width = Pt(1)
-
-    caixa_corpo = slide.shapes.add_textbox(
-        Inches(1.05), Inches(1.98), largura_card - Inches(0.6), Inches(4.45)
-    )
-    tf_corpo = caixa_corpo.text_frame
-    tf_corpo.word_wrap = True
-
-    itens = [t.strip() for t in topicos if t and t.strip()]
+    # Item 7: calcula fonte cabível (>= 18pt) e divide em continuação se ainda passar da caixa
     lay = verificar_transbordo_slide(
-        titulo, itens, tamanho_titulo_pt=tamanho_tit, tamanho_corpo_pt=tamanho_corp, tem_imagem=tem_imagem
+        titulo_base, itens_todos, tamanho_titulo_pt=tamanho_tit, tamanho_corpo_pt=tamanho_corp, tem_imagem=tem_imagem
     )
     tamanho_efetivo = lay.fonte_corpo_sugerida_pt if (lay.transborda and lay.fonte_corpo_sugerida_pt) else tamanho_corp
 
-    for idx, item in enumerate(itens):
-        p = tf_corpo.paragraphs[0] if idx == 0 else tf_corpo.add_paragraph()
-        p.text = f"•  {item}"
-        p.space_after = Pt(14)
-        p.line_spacing = 1.2
-        p.font.name = tema.fonte_corpo
-        p.font.size = Pt(tamanho_efetivo)
-        p.font.color.rgb = _rgb(tema.cor_texto)
+    blocos_slides: list[tuple[str, list[str], bool]] = []
+    restante = list(itens_todos)
+    parte = 0
+    while True:
+        cabem, sobram = dividir_topicos_para_caixa(restante, largura_util, ALTURA_CORPO_IN, tamanho_efetivo)
+        tit_atual = titulo_base if parte == 0 else f"{titulo_base} (continuação)"
+        blocos_slides.append((tit_atual, cabem, tem_imagem and parte == 0))
+        if not sobram or parte >= 3:
+            break
+        restante = sobram
+        parte += 1
+        largura_util = LARGURA_CORPO_SEM_IMG_IN
 
-    if tem_imagem:
-        origem = imagem_bytes if imagem_bytes else Path(str(imagem_path))
-        alt_text = str(slide_dados.get("alt_text") or f"Ilustração do slide: {titulo}")
-        _adicionar_imagem_com_alt_text(slide, origem, alt_text)
+    criados = 0
+    for idx_b, (tit_b, itens_b, usa_img_b) in enumerate(blocos_slides):
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        _aplicar_fundo(slide, tema)
 
-    rodape = slide.shapes.add_textbox(Inches(0.75), Inches(6.92), Inches(11.8), Inches(0.4))
-    p_rodape = rodape.text_frame.paragraphs[0]
-    partes_rodape = [f"Slide {numero}/{total_slides}"]
-    if rodape_contexto:
-        partes_rodape.append(rodape_contexto)
-    if slide_dados.get("novo_slide"):
-        partes_rodape.append("Novo slide (Plano de Ensino)")
-    p_rodape.text = " · ".join(partes_rodape)
-    p_rodape.font.name = tema.fonte_corpo
-    p_rodape.font.size = Pt(tema.tamanho_rodape)
-    p_rodape.font.color.rgb = _rgb(tema.cor_texto) if tema.id == "alto_contraste" else RGBColor(110, 110, 120)
+        topo = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), SLIDE_LARGURA, Inches(0.12)
+        )
+        topo.fill.solid()
+        topo.fill.fore_color.rgb = _rgb(tema.cor_destaque)
+        topo.line.fill.background()
 
-    _aplicar_notas(slide, _formatar_notas(slide_dados))
+        _inserir_logo(slide, tema, left=Inches(11.45), top=Inches(0.32), height=Inches(0.55))
+
+        caixa_titulo = slide.shapes.add_textbox(Inches(0.75), Inches(0.36), Inches(10.4), Inches(1.05))
+        tf_titulo = caixa_titulo.text_frame
+        tf_titulo.word_wrap = True
+        p_titulo = tf_titulo.paragraphs[0]
+        p_titulo.text = tit_b
+        p_titulo.font.name = tema.fonte_titulo
+        p_titulo.font.size = Pt(tamanho_tit)
+        p_titulo.font.bold = True
+        p_titulo.font.color.rgb = _rgb(tema.cor_titulo)
+
+        linha = slide.shapes.add_shape(
+            MSO_SHAPE.RECTANGLE, Inches(0.75), Inches(1.44), Inches(2.2), Inches(0.06)
+        )
+        linha.fill.solid()
+        linha.fill.fore_color.rgb = _rgb(tema.cor_destaque)
+        linha.line.fill.background()
+
+        largura_card = Inches(6.75) if usa_img_b else Inches(11.8)
+        card = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE, Inches(0.75), Inches(1.75), largura_card, Inches(4.9)
+        )
+        card.fill.solid()
+        card.fill.fore_color.rgb = _cor_card(tema)
+        card.line.color.rgb = _rgb(tema.cor_borda)
+        card.line.width = Pt(1)
+
+        caixa_corpo = slide.shapes.add_textbox(
+            Inches(1.1), Inches(2.0), largura_card - Inches(0.7), Inches(4.35)
+        )
+        _preencher_paragrafos_limpos(caixa_corpo.text_frame, itens_b, tema, tamanho_efetivo, _rgb(tema.cor_texto))
+
+        if usa_img_b:
+            origem = imagem_bytes if imagem_bytes else Path(str(imagem_path))
+            alt_text = str(slide_dados.get("alt_text") or f"Ilustração do slide: {tit_b}")
+            _adicionar_imagem_com_alt_text(slide, origem, alt_text)
+
+        rodape = slide.shapes.add_textbox(Inches(0.75), Inches(6.92), Inches(11.8), Inches(0.4))
+        p_rodape = rodape.text_frame.paragraphs[0]
+        num_exib = numero + idx_b
+        partes_rodape = [f"Slide {num_exib}/{max(total_slides, num_exib)}"]
+        if rodape_contexto:
+            partes_rodape.append(rodape_contexto)
+        if slide_dados.get("novo_slide"):
+            partes_rodape.append("Novo slide (Plano de Ensino)")
+        p_rodape.text = " · ".join(partes_rodape)
+        p_rodape.font.name = tema.fonte_corpo
+        p_rodape.font.size = Pt(tema.tamanho_rodape)
+        p_rodape.font.color.rgb = _rgb(tema.cor_texto) if tema.id == "alto_contraste" else RGBColor(110, 110, 120)
+
+        _aplicar_notas(slide, _formatar_notas(slide_dados))
+        criados += 1
+
+    return criados
 
 
 def _coletar_referencias_unicas(slides_ativos: list[dict]) -> list[str]:
@@ -374,14 +412,56 @@ def _remover_slide_por_indice(prs: Presentation, idx: int) -> None:
     sldIdLst.remove(sldId)
 
 
+def _caixas_sobrepoem(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+    ax0, ay0, ax1, ay1 = a
+    bx0, by0, bx1, by1 = b
+    return ax0 < bx1 and ax1 > bx0 and ay0 < by1 and ay1 > by0
+
+
+def _bbox_shape_in(shape) -> tuple[float, float, float, float]:
+    left = shape.left / 914400.0
+    top = shape.top / 914400.0
+    width = shape.width / 914400.0
+    height = shape.height / 914400.0
+    return (left, top, left + width, top + height)
+
+
+def _inserir_slide_continuacao_mesmo_layout(
+    prs: Presentation,
+    slide_ref,
+    titulo: str,
+    topicos: list[str],
+    notas: str,
+    tamanho_pt: int,
+) -> None:
+    """Adiciona um slide de continuação usando o mesmo layout/template do deck original."""
+    layout = slide_ref.slide_layout
+    novo = prs.slides.add_slide(layout)
+    if novo.shapes.title and novo.shapes.title.has_text_frame:
+        novo.shapes.title.text = f"{titulo} (continuação)"
+    for sh in novo.placeholders:
+        if sh != novo.shapes.title and sh.has_text_frame:
+            tf = sh.text_frame
+            tf.clear()
+            for i, t in enumerate(topicos):
+                p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+                p.text = t
+                p.font.size = Pt(max(FONTE_MINIMA_ABSOLUTA, tamanho_pt))
+            break
+    _aplicar_notas(novo, notas)
+
+
 def atualizar_pptx_preservando_design_bytes(
     caminho_original: str | Path,
     slides: list[dict],
+    avisos_out: list[str] | None = None,
 ) -> bytes:
-    """Abre o PPTX original e atualiza apenas textos/notas mantendo o design original."""
+    """Regra rígida (Item 4): altera apenas caixas de texto existentes, mantém slides sem pendência
+    intactos, nunca cria caixas sobre imagens e gera slide de continuação se não couber."""
     prs = Presentation(str(caminho_original))
 
     indices_para_remover: list[int] = []
+    continuacoes_para_adicionar: list[tuple[int, object, str, list[str], str, int]] = []
     novos_slides: list[dict] = []
 
     for pos, slide_dados in enumerate(slides):
@@ -398,69 +478,89 @@ def atualizar_pptx_preservando_design_bytes(
             indices_para_remover.append(pos)
             continue
 
+        # Slides mantidos originais ou sem alterações ficam 100% intactos
+        if decisao == "original":
+            continue
+
         slide_ppt = prs.slides[pos]
-        if decisao == "aprovado":
-            titulo = str(slide_dados.get("titulo") or "")
-            topicos = [t.strip() for t in (slide_dados.get("topicos") or []) if t and t.strip()]
+        titulo = str(slide_dados.get("titulo") or "")
+        topicos = [t.strip() for t in (slide_dados.get("topicos") or []) if t and t.strip()]
+        tam_corpo_desejado = max(FONTE_MINIMA_ABSOLUTA, int(slide_dados.get("tamanho_corpo_pt") or 20))
 
-            title_shape = slide_ppt.shapes.title
-            if title_shape is not None and title_shape.has_text_frame and titulo:
-                p0 = title_shape.text_frame.paragraphs[0]
-                if p0.runs:
-                    p0.runs[0].text = titulo
-                    for r in p0.runs[1:]:
-                        r.text = ""
-                else:
-                    p0.text = titulo
+        # Mapeia imagens existentes para nunca alterar/sobrepor nada sobre elas
+        bboxes_imagens = [
+            _bbox_shape_in(sh) for sh in slide_ppt.shapes if sh.shape_type == MSO_SHAPE_TYPE.PICTURE
+        ]
 
-            corpo_atualizado = False
-            for shape in slide_ppt.shapes:
-                if shape == title_shape or not shape.has_text_frame:
-                    continue
-                if not topicos:
-                    break
-                tf = shape.text_frame
-                estilo_ref = tf.paragraphs[0].font if tf.paragraphs else None
-                tf.clear()
-                for i, topico in enumerate(topicos):
-                    p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-                    p.text = topico
-                    if estilo_ref and estilo_ref.size is not None:
-                        p.font.size = estilo_ref.size
-                    if estilo_ref and estilo_ref.name:
-                        p.font.name = estilo_ref.name
-                corpo_atualizado = True
-                break
+        title_shape = slide_ppt.shapes.title
+        if title_shape is not None and title_shape.has_text_frame and titulo:
+            p0 = title_shape.text_frame.paragraphs[0]
+            if p0.runs:
+                p0.runs[0].text = titulo
+                for r in p0.runs[1:]:
+                    r.text = ""
+            else:
+                p0.text = titulo
 
-            if not corpo_atualizado and topicos:
-                left_f, top_f, width_f, height_f, _ = _encontrar_area_livre_pptx(slide_ppt)
-                tb = slide_ppt.shapes.add_textbox(
-                    Inches(left_f), Inches(top_f), Inches(width_f), Inches(height_f)
+        # Procura APENAS caixas de texto existentes (sem criar caixas novas!) que não sobreponham imagens
+        caixa_corpo = None
+        for shape in slide_ppt.shapes:
+            if shape == title_shape or not shape.has_text_frame:
+                continue
+            bbox_sh = _bbox_shape_in(shape)
+            if any(_caixas_sobrepoem(bbox_sh, img_bb) for img_bb in bboxes_imagens):
+                continue
+            caixa_corpo = shape
+            break
+
+        if caixa_corpo is not None and topicos:
+            largura_in = max(2.5, caixa_corpo.width / 914400.0)
+            altura_in = max(1.2, caixa_corpo.height / 914400.0)
+            tf = caixa_corpo.text_frame
+            estilo_ref = tf.paragraphs[0].font if tf.paragraphs else None
+            tam_orig_pt = int(estilo_ref.size.pt) if (estilo_ref and estilo_ref.size is not None) else tam_corpo_desejado
+            tam_usar = max(FONTE_MINIMA_ABSOLUTA, min(tam_orig_pt, tam_corpo_desejado))
+
+            # Calcula o que cabe na caixa existente sem cortar nem forçar abaixo de 18pt
+            cabem, sobram = dividir_topicos_para_caixa(topicos, largura_in, altura_in, tam_usar)
+            if sobram and tam_usar > FONTE_MINIMA_ABSOLUTA:
+                # Tenta reduzir até 18pt antes de dividir
+                for cand in range(tam_usar - 1, FONTE_MINIMA_ABSOLUTA - 1, -1):
+                    c_try, s_try = dividir_topicos_para_caixa(topicos, largura_in, altura_in, cand)
+                    if not s_try:
+                        cabem, sobram, tam_usar = c_try, s_try, cand
+                        break
+
+            tf.clear()
+            tf.word_wrap = True
+            for i, topico in enumerate(cabem):
+                p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+                p.text = topico
+                p.font.size = Pt(tam_usar)
+                if estilo_ref and estilo_ref.name:
+                    p.font.name = estilo_ref.name
+
+            if sobram:
+                continuacoes_para_adicionar.append(
+                    (pos, slide_ppt, titulo or f"Slide {pos + 1}", sobram, _formatar_notas(slide_dados), tam_usar)
                 )
-                tf = tb.text_frame
-                tf.word_wrap = True
-                tam_c = int(slide_dados.get("tamanho_corpo_pt") or 24)
-                for i, topico in enumerate(topicos):
-                    p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-                    p.text = f"• {topico}"
-                    p.font.size = Pt(tam_c)
+                if avisos_out is not None:
+                    avisos_out.append(
+                        f"Slide {pos + 1}: conteúdo excedeu a caixa original; criado slide de continuação no mesmo layout."
+                    )
+        elif topicos and avisos_out is not None:
+            avisos_out.append(
+                f"Slide {pos + 1}: nenhuma caixa de texto livre sem sobreposição de imagem encontrada; layout original preservado."
+            )
 
-            imagem_path = slide_dados.get("imagem_path")
-            if imagem_path and Path(str(imagem_path)).is_file():
-                alt_text = str(slide_dados.get("alt_text") or f"Ilustração do slide: {titulo}")
-                _adicionar_imagem_com_alt_text(
-                    slide_ppt,
-                    Path(str(imagem_path)),
-                    alt_text,
-                    left=Inches(8.3),
-                    top=Inches(4.3),
-                    width=Inches(4.2),
-                )
-
-            _aplicar_notas(slide_ppt, _formatar_notas(slide_dados))
+        _aplicar_notas(slide_ppt, _formatar_notas(slide_dados))
 
     for idx in sorted(indices_para_remover, reverse=True):
         _remover_slide_por_indice(prs, idx)
+
+    # Adiciona slides de continuação gerados no mesmo layout do deck
+    for _, slide_ref, tit_cont, top_cont, notas_cont, tam_cont in continuacoes_para_adicionar:
+        _inserir_slide_continuacao_mesmo_layout(prs, slide_ref, tit_cont, top_cont, notas_cont, tam_cont)
 
     layout_conteudo = prs.slide_layouts[1] if len(prs.slide_layouts) > 1 else prs.slide_layouts[0]
     for ns in novos_slides:
@@ -508,6 +608,30 @@ def _encontrar_area_livre_pptx(slide_ppt) -> tuple[float, float, float, float, s
     return (0.8, 1.8, 11.4, 3.2, "Texto posicionado na faixa livre superior para evitar sobreposição com imagens.")
 
 
+def _analisar_variancia_e_cor_regiao(
+    png_bytes: bytes,
+    left_frac: float,
+    top_frac: float,
+    width_frac: float,
+    height_frac: float,
+) -> tuple[tuple[int, int, int], float]:
+    """Retorna (cor_media_rgb, desvio_padrao_medio) dos pixels reais na região."""
+    with Image.open(BytesIO(png_bytes)).convert("RGB") as im:
+        w, h = im.size
+        x0 = max(0, min(w - 1, int(left_frac * w)))
+        y0 = max(0, min(h - 1, int(top_frac * h)))
+        x1 = max(x0 + 1, min(w, int((left_frac + width_frac) * w)))
+        y1 = max(y0 + 1, min(h, int((top_frac + height_frac) * h)))
+        recorte = im.crop((x0, y0, x1, y1)).resize((28, 28))
+        pixels = list(recorte.get_flattened_data() if hasattr(recorte, "get_flattened_data") else recorte.getdata())
+        n = max(1, len(pixels))
+        mr = sum(p[0] for p in pixels) / n
+        mg = sum(p[1] for p in pixels) / n
+        mb = sum(p[2] for p in pixels) / n
+        var = sum(((p[0] - mr) ** 2 + (p[1] - mg) ** 2 + (p[2] - mb) ** 2) / 3.0 for p in pixels) / n
+        return (round(mr), round(mg), round(mb)), (var ** 0.5)
+
+
 def amostrar_cor_e_contraste_regiao(
     png_bytes: bytes,
     left_frac: float,
@@ -523,19 +647,13 @@ def amostrar_cor_e_contraste_regiao(
     Retorna (cor_texto_final, precisa_fundo_apoio, descricao_ajuste).
     """
     min_contraste = 3.0 if texto_grande else 4.5
-    with Image.open(BytesIO(png_bytes)).convert("RGB") as im:
-        w, h = im.size
-        x0 = max(0, min(w - 1, int(left_frac * w)))
-        y0 = max(0, min(h - 1, int(top_frac * h)))
-        x1 = max(x0 + 1, min(w, int((left_frac + width_frac) * w)))
-        y1 = max(y0 + 1, min(h, int((top_frac + height_frac) * h)))
-        recorte = im.crop((x0, y0, x1, y1)).resize((24, 24))
-        pixels = list(recorte.getdata())
-        media_bg = (
-            round(sum(p[0] for p in pixels) / len(pixels)),
-            round(sum(p[1] for p in pixels) / len(pixels)),
-            round(sum(p[2] for p in pixels) / len(pixels)),
-        )
+    media_bg, desvio = _analisar_variancia_e_cor_regiao(
+        png_bytes, left_frac, top_frac, width_frac, height_frac
+    )
+
+    # Se a região tem alta variância visual (foto/diagrama complexo), exige painel sólido de apoio
+    if desvio > 42.0:
+        return (24, 24, 27), True, "Região sobre imagem/foto complexa: adicionado fundo de apoio para leitura."
 
     contraste_atual = razao_contraste(cor_texto_rgb, media_bg)
     if contraste_atual >= min_contraste:
@@ -551,8 +669,22 @@ def amostrar_cor_e_contraste_regiao(
     if c_escuro >= min_contraste:
         return escuro, False, f"Cor do texto ajustada para escuro (contraste {c_escuro:.1f}:1 sobre o fundo real)."
 
-    # Fundo intermediário: adiciona painel claro atrás do texto para garantir contraste >= 15:1
     return escuro, True, "Adicionado fundo sólido de apoio atrás do texto para garantir contraste mínimo WCAG."
+
+
+def _pagina_pdf_eh_diagrama_ou_imagem_cheia(
+    png_limpo: bytes,
+    bbox_geral: tuple[float, float, float, float] | None,
+    qtd_palavras_nativas: int,
+) -> bool:
+    """Detecta se a página é essencialmente um diagrama/imagem sem área uniforme de texto."""
+    if bbox_geral is None or qtd_palavras_nativas < 4:
+        return True
+    _, desvio = _analisar_variancia_e_cor_regiao(
+        png_limpo, bbox_geral[0], bbox_geral[1], bbox_geral[2], bbox_geral[3]
+    )
+    # Alta variância sobre a área de texto indica diagrama/infográfico/foto cheia
+    return desvio > 38.0
 
 
 def gerar_pptx_pdf_preservando_fundo_bytes(
@@ -561,17 +693,24 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
     tema_id: str = TEMA_PADRAO,
     ajustes_out: list[str] | None = None,
 ) -> bytes:
-    """Converte PDF em PPTX editável preservando fundo/logos/gráficos e garantindo contraste real."""
+    """Item 3: Converte PDF em PPTX preservando rigorosamente o design original:
+    - Slides que são diagrama/imagem cheia ficam intactos e o conteúdo novo vai em slide separado logo depois.
+    - Texto NUNCA ultrapassa a largura/altura da caixa/forma original (sem forçar 9.5in!).
+    - Contraste real medido por pixels (4.5:1 corpo, 3:1 título), trocando cor ou adicionando apoio.
+    - Excedente vai para slide de continuação no layout limpo do deck.
+    """
     tema = obter_tema(tema_id)
     prs = Presentation()
     prs.slide_width = SLIDE_LARGURA
     prs.slide_height = SLIDE_ALTURA
 
-    paginas_limpas: list[tuple[bytes, tuple[float, float, float, float] | None]] = []
+    paginas_info: list[dict] = []
     with pymupdf.open(str(caminho_pdf)) as doc:
         for page in doc:
             rect = page.rect
+            png_original = page.get_pixmap(dpi=150).tobytes("png")
             blocos_texto = [b for b in page.get_text("blocks") if b[6] == 0 and str(b[4]).strip()]
+            qtd_palavras = sum(len(str(b[4]).split()) for b in blocos_texto)
             bbox_geral = None
             if blocos_texto:
                 x0 = min(b[0] for b in blocos_texto)
@@ -579,93 +718,140 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
                 x1 = max(b[2] for b in blocos_texto)
                 y1 = max(b[3] for b in blocos_texto)
                 bbox_geral = (
-                    x0 / rect.width,
-                    y0 / rect.height,
-                    (x1 - x0) / rect.width,
-                    (y1 - y0) / rect.height,
+                    max(0.02, x0 / rect.width),
+                    max(0.02, y0 / rect.height),
+                    max(0.15, min(0.96, (x1 - x0) / rect.width)),
+                    max(0.15, min(0.94, (y1 - y0) / rect.height)),
                 )
                 for b in blocos_texto:
                     page.add_redact_annot(pymupdf.Rect(b[0], b[1], b[2], b[3]), fill=False)
                 page.apply_redactions(images=0, graphics=0)
-            paginas_limpas.append((page.get_pixmap(dpi=150).tobytes("png"), bbox_geral))
+            png_limpo = page.get_pixmap(dpi=150).tobytes("png")
+            eh_diagrama = _pagina_pdf_eh_diagrama_ou_imagem_cheia(png_limpo, bbox_geral, qtd_palavras)
+            paginas_info.append(
+                {
+                    "png_original": png_original,
+                    "png_limpo": png_limpo,
+                    "bbox": bbox_geral,
+                    "eh_diagrama": eh_diagrama,
+                }
+            )
+
+    total_est = len([s for s in slides if s.get("decisao") != "descartado"])
+    num_corrente = 1
 
     for idx, slide_dados in enumerate(slides):
         if slide_dados.get("decisao") == "descartado":
             continue
+
+        info = paginas_info[idx] if idx < len(paginas_info) else None
+        titulo = str(slide_dados.get("titulo") or f"Slide {idx + 1}")
+        itens = [str(t).strip() for t in (slide_dados.get("topicos") or []) if str(t).strip()]
+
+        # Regra 3.3: Slide de diagrama/imagem cheia ou mantido original -> preserva 100% intacto!
+        if info and (info["eh_diagrama"] or slide_dados.get("decisao") == "original"):
+            slide_img = prs.slides.add_slide(prs.slide_layouts[6])
+            slide_img.shapes.add_picture(BytesIO(info["png_original"]), Inches(0), Inches(0), width=SLIDE_LARGURA)
+            _aplicar_notas(slide_img, _formatar_notas(slide_dados))
+            num_corrente += 1
+
+            # Se era diagrama mas tinha conteúdo atualizado aprovado, coloca o conteúdo em slide separado logo depois!
+            if info["eh_diagrama"] and slide_dados.get("decisao") == "aprovado" and itens:
+                criados = _adicionar_slide_conteudo(prs, num_corrente, total_est + 1, slide_dados, tema)
+                num_corrente += criados
+                if ajustes_out is not None:
+                    ajustes_out.append(
+                        f"Slide '{titulo}': identificado como diagrama/imagem cheia; slide original preservado intacto e conteúdo atualizado colocado no slide seguinte."
+                    )
+            continue
+
+        # Regra 3.1 & 3.2: Usa EXATAMENTE a área útil do texto/forma original (com margem interna, NUNCA estoura!)
+        if not info or not info["bbox"]:
+            criados = _adicionar_slide_conteudo(prs, num_corrente, total_est, slide_dados, tema)
+            num_corrente += criados
+            continue
+
+        bx, by, bw, bh = info["bbox"]
+        # Margem interna de segurança (5% de cada lado) para nunca encostar ou vazar da forma
+        pad_x = min(0.22, bw * 13.333 * 0.05)
+        pad_y = min(0.18, bh * 7.5 * 0.05)
+        left_in = max(0.35, bx * 13.333 + pad_x)
+        top_in = max(0.35, by * 7.5 + pad_y)
+        width_in = max(2.8, min(13.333 - left_in - 0.35, bw * 13.333 - 2 * pad_x))
+        height_in = max(1.8, min(7.5 - top_in - 0.35, bh * 7.5 - 2 * pad_y))
+
         slide = prs.slides.add_slide(prs.slide_layouts[6])
-        bbox = None
-        png_bytes = None
-        if idx < len(paginas_limpas):
-            png_bytes, bbox = paginas_limpas[idx]
-            slide.shapes.add_picture(BytesIO(png_bytes), Inches(0), Inches(0), width=SLIDE_LARGURA)
-        else:
-            _aplicar_fundo(slide, tema)
+        slide.shapes.add_picture(BytesIO(info["png_limpo"]), Inches(0), Inches(0), width=SLIDE_LARGURA)
 
-        left_in = max(0.65, min(2.0, (bbox[0] * 13.333) if bbox else 0.75))
-        top_in = max(0.55, min(1.6, (bbox[1] * 7.5) if bbox else 0.7))
-        width_in = max(9.5, min(12.0, (bbox[2] * 13.333) if bbox else 11.6))
+        # Regra 3.4: Contraste obrigatório medindo pixels reais da forma/fundo
+        cor_tit, p_tit, msg_t = amostrar_cor_e_contraste_regiao(
+            info["png_limpo"], left_in / 13.333, top_in / 7.5, width_in / 13.333, min(1.0, height_in * 0.25) / 7.5,
+            tema.cor_titulo, texto_grande=True,
+        )
+        cor_corpo, p_corp, msg_c = amostrar_cor_e_contraste_regiao(
+            info["png_limpo"], left_in / 13.333, (top_in + 0.9) / 7.5, width_in / 13.333, max(0.8, height_in - 0.9) / 7.5,
+            (24, 24, 27), texto_grande=False,
+        )
+        if ajustes_out is not None:
+            for m in (msg_t, msg_c):
+                if m and m not in ajustes_out:
+                    ajustes_out.append(m)
 
-        cor_tit = tema.cor_titulo
-        cor_corpo = (24, 24, 27)
-        precisa_painel = False
-
-        if png_bytes:
-            cor_tit, p_tit, msg_t = amostrar_cor_e_contraste_regiao(
-                png_bytes, left_in / 13.333, top_in / 7.5, width_in / 13.333, 1.0 / 7.5, cor_tit, texto_grande=True
-            )
-            cor_corpo, p_corp, msg_c = amostrar_cor_e_contraste_regiao(
-                png_bytes, left_in / 13.333, (top_in + 1.15) / 7.5, width_in / 13.333, 4.6 / 7.5, cor_corpo, texto_grande=False
-            )
-            precisa_painel = p_tit or p_corp
-            if ajustes_out is not None:
-                for m in (msg_t, msg_c):
-                    if m and m not in ajustes_out:
-                        ajustes_out.append(m)
-
-        if precisa_painel:
+        if p_tit or p_corp:
             painel = slide.shapes.add_shape(
                 MSO_SHAPE.ROUNDED_RECTANGLE,
-                Inches(left_in - 0.2),
-                Inches(top_in - 0.15),
-                Inches(width_in + 0.4),
-                Inches(5.9),
+                Inches(left_in - 0.12),
+                Inches(top_in - 0.1),
+                Inches(width_in + 0.24),
+                Inches(height_in + 0.2),
             )
             painel.fill.solid()
             painel.fill.fore_color.rgb = RGBColor(255, 255, 255)
             painel.line.color.rgb = _rgb(tema.cor_borda)
+            cor_tit = tema.cor_titulo
+            cor_corpo = (24, 24, 27)
 
-        tam_tit = int(slide_dados.get("tamanho_titulo_pt") or 32)
-        tam_corpo = int(slide_dados.get("tamanho_corpo_pt") or 24)
-        itens = [str(t).strip() for t in (slide_dados.get("topicos") or []) if str(t).strip()]
-        lay = verificar_transbordo_slide(
-            str(slide_dados.get("titulo") or ""), itens, tamanho_titulo_pt=tam_tit, tamanho_corpo_pt=tam_corpo
-        )
-        tam_corpo_efetivo = lay.fonte_corpo_sugerida_pt if (lay.transborda and lay.fonte_corpo_sugerida_pt) else tam_corpo
+        # Regra 3.2 & 3.5: Ajusta título e corpo dentro da caixa exata (mínimo 18pt); excedente vai para continuação
+        tam_tit = min(28, max(20, int(slide_dados.get("tamanho_titulo_pt") or 26)))
+        alt_tit_in = min(1.15, max(0.75, height_in * 0.26))
+        alt_corpo_in = max(0.9, height_in - alt_tit_in - 0.15)
 
-        tb_tit = slide.shapes.add_textbox(Inches(left_in), Inches(top_in), Inches(width_in), Inches(1.0))
+        tam_corpo = max(FONTE_MINIMA_ABSOLUTA, int(slide_dados.get("tamanho_corpo_pt") or 20))
+        cabem, sobram = dividir_topicos_para_caixa(itens, width_in - 0.2, alt_corpo_in, tam_corpo)
+        if sobram and tam_corpo > FONTE_MINIMA_ABSOLUTA:
+            for cand in range(tam_corpo - 1, FONTE_MINIMA_ABSOLUTA - 1, -1):
+                c_try, s_try = dividir_topicos_para_caixa(itens, width_in - 0.2, alt_corpo_in, cand)
+                if not s_try:
+                    cabem, sobram, tam_corpo = c_try, s_try, cand
+                    break
+
+        tb_tit = slide.shapes.add_textbox(Inches(left_in), Inches(top_in), Inches(width_in), Inches(alt_tit_in))
         tf_tit = tb_tit.text_frame
         tf_tit.word_wrap = True
         p_tit_el = tf_tit.paragraphs[0]
-        p_tit_el.text = str(slide_dados.get("titulo") or f"Slide {idx + 1}")
+        p_tit_el.text = titulo
         p_tit_el.font.name = tema.fonte_titulo
         p_tit_el.font.size = Pt(tam_tit)
         p_tit_el.font.bold = True
         p_tit_el.font.color.rgb = _rgb(cor_tit)
 
         tb_corpo = slide.shapes.add_textbox(
-            Inches(left_in), Inches(top_in + 1.15), Inches(width_in), Inches(4.8)
+            Inches(left_in), Inches(top_in + alt_tit_in + 0.08), Inches(width_in), Inches(alt_corpo_in)
         )
-        tf_corpo = tb_corpo.text_frame
-        tf_corpo.word_wrap = True
-        for i, topico in enumerate(itens):
-            p = tf_corpo.paragraphs[0] if i == 0 else tf_corpo.add_paragraph()
-            p.text = f"•  {topico}"
-            p.font.name = tema.fonte_corpo
-            p.font.size = Pt(tam_corpo_efetivo)
-            p.font.color.rgb = _rgb(cor_corpo)
-            p.space_after = Pt(12)
-
+        _preencher_paragrafos_limpos(tb_corpo.text_frame, cabem, tema, tam_corpo, _rgb(cor_corpo))
         _aplicar_notas(slide, _formatar_notas(slide_dados))
+        num_corrente += 1
+
+        if sobram:
+            cont_dados = dict(slide_dados)
+            cont_dados["titulo"] = f"{titulo} (continuação)"
+            cont_dados["topicos"] = sobram
+            criados = _adicionar_slide_conteudo(prs, num_corrente, total_est + 1, cont_dados, tema)
+            num_corrente += criados
+            if ajustes_out is not None:
+                ajustes_out.append(
+                    f"Slide '{titulo}': parte do conteúdo movida para slide de continuação para respeitar a área original."
+                )
 
     buffer = BytesIO()
     prs.save(buffer)

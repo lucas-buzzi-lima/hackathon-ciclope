@@ -109,6 +109,7 @@ class CoberturaPlano(BaseModel):
 class AnaliseResponse(BaseModel):
     sessao_id: str
     tem_plano_ensino: bool
+    tem_arquivo_base: bool = True
     cobertura_plano: CoberturaPlano | None = None
     decks: list[DeckAnalise]
 

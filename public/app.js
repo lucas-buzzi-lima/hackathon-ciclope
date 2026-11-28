@@ -27,6 +27,9 @@ const state = {
   tema: "pucpr",
   preservarDesign: false,
   modoAuth: "login",
+  modoEnvio: "atualizar", // 'atualizar' | 'criar'
+  usandoPlanoReaproveitado: false,
+  dragSlideIndex: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -238,6 +241,28 @@ function verificarTransbordoLocal(titulo, topicos, tituloPt, corpoPt, temImagem)
   };
 }
 
+function calcularFonteRecomendadaLocal(titulo, topicos, temImagem) {
+  let titPt = 36;
+  for (const cand of [40, 36, 32]) {
+    const charW = (cand / 72) * 0.52;
+    const chars = Math.max(10, Math.floor(10.4 / charW));
+    const linhas = Math.max(1, Math.ceil((titulo || "").trim().length / chars));
+    if (linhas * (cand / 72) * 1.15 <= 1.15) {
+      titPt = cand;
+      break;
+    }
+  }
+  let corpoPt = FONTE_MINIMA;
+  for (const cand of [26, 24, 22, 20, 18]) {
+    const res = verificarTransbordoLocal(titulo, topicos, titPt, cand, temImagem);
+    if (!res.transborda) {
+      corpoPt = cand;
+      break;
+    }
+  }
+  return { tituloPt: titPt, corpoPt };
+}
+
 // ==================== AUTENTICAÇÃO E TURMAS ====================
 async function restaurarSessaoAuth() {
   if (!state.token) {
@@ -309,18 +334,50 @@ async function carregarTurmas() {
   await aplicarTurmaAtiva();
 }
 
+function formatarDataBr(isoStr) {
+  if (!isoStr) return "data recente";
+  const m = String(isoStr).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : isoStr.slice(0, 10);
+}
+
 async function aplicarTurmaAtiva() {
   const turma = currentTurma();
   const bibBox = $("turma-biblio-resumo");
   const revBox = $("lista-revisoes-salvas");
+  const reapBox = $("plano-reaproveitado-box");
+  const uploadBox = $("plano-upload-container");
+  const wrapPadrao = $("wrap-salvar-plano-padrao");
+
   if (!turma) {
     bibBox.classList.add("hidden");
     revBox.innerHTML = "";
+    reapBox.classList.add("hidden");
+    uploadBox.classList.remove("hidden");
+    wrapPadrao.classList.add("hidden");
+    state.usandoPlanoReaproveitado = false;
     return;
   }
-  if (turma.plano_ensino_texto) {
+
+  // Item 1: Reaproveitamento automático do Plano de Ensino da turma
+  if (turma.plano_ensino_texto && turma.plano_ensino_texto.trim()) {
+    state.usandoPlanoReaproveitado = true;
     $("input-plano-texto").value = turma.plano_ensino_texto;
+    const dataFmt = formatarDataBr(turma.atualizado_em);
+    const nomePlano = turma.plano_ensino_nome || "Plano de Ensino salvo";
+    $("plano-reaproveitado-texto").textContent = `Usando o plano enviado em ${dataFmt} — ${nomePlano}`;
+    $("plano-reaproveitado-preview").textContent = turma.plano_ensino_texto;
+    reapBox.classList.remove("hidden");
+    uploadBox.classList.add("hidden");
+    wrapPadrao.classList.add("hidden");
+    $("chk-salvar-plano-padrao").checked = false;
+  } else {
+    state.usandoPlanoReaproveitado = false;
+    $("input-plano-texto").value = "";
+    reapBox.classList.add("hidden");
+    uploadBox.classList.remove("hidden");
+    wrapPadrao.classList.add("hidden");
   }
+  refreshIcons();
   if (turma.bibliografia && turma.bibliografia.length) {
     bibBox.classList.remove("hidden");
     bibBox.innerHTML = `
@@ -420,34 +477,36 @@ async function salvarRevisaoAtual(silencioso = false) {
   }
 }
 
-// ==================== ITEM 2.1: PROGRESSO REAL COM POLLING E ETA RECALCULADO ====================
-async function executarAnaliseComProgressoReal(fd) {
+// ==================== ITEM 2.1 & ITEM 4: PROGRESSO REAL REUTILIZÁVEL ====================
+async function executarJobComProgressoReal(endpointIniciar, fd, tituloOverlay = "Analisando materiais") {
   state.analisando = true;
   const overlay = $("overlay-analise");
+  const tituloEl = $("overlay-titulo");
   const bar = $("analise-progress-bar");
   const etapaEl = $("analise-etapa-atual");
   const slidesEl = $("analise-progresso-slides");
   const etaEl = $("analise-eta-texto");
 
+  if (tituloEl) tituloEl.textContent = tituloOverlay;
   overlay.classList.remove("hidden");
   document.body.style.overflow = "hidden";
   bar.style.width = "8%";
-  etapaEl.textContent = "Enviando arquivos para análise…";
-  slidesEl.textContent = "Preparando…";
-  etaEl.textContent = "Calculando…";
+  etapaEl.textContent = "Preparando dados…";
+  slidesEl.textContent = "Iniciando…";
+  etaEl.textContent = "Calculando tempo estimado…";
   refreshIcons();
 
   try {
-    const resInit = await fetch("/api/analisar/iniciar", { method: "POST", body: fd });
+    const resInit = await fetch(endpointIniciar, { method: "POST", body: fd });
     const initData = await resInit.json();
-    if (!resInit.ok) throw new Error(initData.detail || "Falha ao iniciar análise.");
+    if (!resInit.ok) throw new Error(initData.detail || "Falha ao iniciar processamento.");
 
     const jobId = initData.job_id;
     slidesEl.textContent = `0 de ${initData.total_slides} slides`;
-    etaEl.textContent = `Estimativa: ~${initData.estimativa_segundos}s`;
+    etaEl.textContent = "Calculando tempo estimado…";
 
     while (true) {
-      await new Promise((r) => setTimeout(r, 850));
+      await new Promise((r) => setTimeout(r, 900));
       const resSt = await fetch(`/api/analisar/status/${jobId}`);
       const st = await resSt.json();
       if (!resSt.ok) throw new Error(st.detail || "Erro ao consultar progresso.");
@@ -455,21 +514,14 @@ async function executarAnaliseComProgressoReal(fd) {
       etapaEl.textContent = st.etapa || "Processando…";
       bar.style.width = `${Math.max(8, st.progresso_pct || 10)}%`;
       slidesEl.textContent = `${st.slides_processados} de ${st.total_slides} slides`;
-
-      if (st.ultrapassou_estimativa) {
-        etaEl.textContent = "Está demorando mais que o previsto…";
-      } else if (st.eta_restante > 0) {
-        etaEl.textContent = `Restam ~${st.eta_restante}s`;
-      } else {
-        etaEl.textContent = "Finalizando…";
-      }
+      etaEl.textContent = st.eta_texto || "Calculando tempo estimado…";
 
       if (st.status === "concluido") {
         bar.style.width = "100%";
         return st.resultado;
       }
       if (st.status === "erro") {
-        throw new Error(st.erro || "Falha durante a análise.");
+        throw new Error(st.erro || "Falha durante o processamento.");
       }
     }
   } finally {
@@ -477,6 +529,10 @@ async function executarAnaliseComProgressoReal(fd) {
     overlay.classList.add("hidden");
     document.body.style.overflow = "";
   }
+}
+
+async function executarAnaliseComProgressoReal(fd) {
+  return executarJobComProgressoReal("/api/analisar/iniciar", fd, "Analisando materiais");
 }
 
 // ==================== STATUS DO SISTEMA ====================
@@ -551,11 +607,13 @@ function inicializarFontesELayout(data) {
   data.decks.forEach((deck) => {
     deck.slides.forEach((slide) => {
       const k = slideKey(deck.deck_id, slide.id);
-      state.fontesSlide[k] = { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO };
       const ed = state.edicoes[k] || slide.sugerido;
       const temImg = Boolean(slide.ilustracao_url || (slide.original?.imagens || []).some((i) => i.url));
+      // Item 9: calcula e aplica automaticamente o tamanho de fonte recomendado
+      const rec = calcularFonteRecomendadaLocal(ed.titulo, ed.topicos || [], temImg);
+      state.fontesSlide[k] = { tituloPt: rec.tituloPt, corpoPt: rec.corpoPt, manual: false };
       state.layoutSlide[k] = verificarTransbordoLocal(
-        ed.titulo, ed.topicos || [], FONTE_TITULO_PADRAO, FONTE_CORPO_PADRAO, temImg
+        ed.titulo, ed.topicos || [], rec.tituloPt, rec.corpoPt, temImg
       );
     });
   });
@@ -591,6 +649,72 @@ function setupStep1() {
   $("select-turma").addEventListener("change", (e) => {
     state.turmaAtivaId = Number(e.target.value);
     aplicarTurmaAtiva();
+  });
+
+  // Item 1: Botão "Enviar outro plano de ensino"
+  $("btn-trocar-plano").addEventListener("click", () => {
+    state.usandoPlanoReaproveitado = false;
+    $("plano-upload-container").classList.remove("hidden");
+    $("wrap-salvar-plano-padrao").classList.remove("hidden");
+    $("wrap-salvar-plano-padrao").classList.add("flex");
+    $("input-plano-texto").value = "";
+    $("input-plano-arquivo").value = "";
+    $("label-plano-arquivo").textContent = "Selecionar PDF ou DOCX do Plano de Ensino";
+  });
+
+  // Item 5: Alternância Atualizar antiga vs Criar apresentação nova
+  const setModoEnvio = (modo) => {
+    state.modoEnvio = modo;
+    const criar = modo === "criar";
+    $("painel-modo-atualizar").classList.toggle("hidden", criar);
+    $("painel-modo-criar").classList.toggle("hidden", !criar);
+    $("btn-analisar").classList.toggle("hidden", criar);
+    $("btn-gerar-apresentacao").classList.toggle("hidden", !criar);
+    $("tab-modo-atualizar").className = !criar
+      ? "flex-1 py-2 rounded-md bg-white text-puc-tinta shadow-xs transition"
+      : "flex-1 py-2 rounded-md text-puc-apoio hover:text-puc-tinta transition";
+    $("tab-modo-criar").className = criar
+      ? "flex-1 py-2 rounded-md bg-white text-puc-tinta shadow-xs transition"
+      : "flex-1 py-2 rounded-md text-puc-apoio hover:text-puc-tinta transition";
+  };
+  $("tab-modo-atualizar").addEventListener("click", () => setModoEnvio("atualizar"));
+  $("tab-modo-criar").addEventListener("click", () => setModoEnvio("criar"));
+
+  $("btn-gerar-apresentacao").addEventListener("click", async () => {
+    const tema = $("input-tema-nova-aula").value.trim();
+    const planoFile = $("input-plano-arquivo").files[0];
+    const planoTexto = $("input-plano-texto").value.trim();
+    if (!tema) {
+      showAlert("Informe a aula ou tema do Plano de Ensino para criar a apresentação.", "error");
+      return;
+    }
+    if (!planoFile && !planoTexto) {
+      showAlert("Selecione uma turma com Plano de Ensino salvo ou envie/cole o plano ao lado.", "error");
+      return;
+    }
+    const btn = $("btn-gerar-apresentacao");
+    btn.disabled = true;
+    hideAlert();
+    try {
+      const fd = new FormData();
+      fd.append("tema_aula", tema);
+      if (planoFile) fd.append("plano_arquivo", planoFile);
+      if (planoTexto) fd.append("plano_texto", planoTexto);
+      const turma = currentTurma();
+      if (turma?.materia) fd.append("nome_materia", turma.materia);
+
+      const data = await executarJobComProgressoReal(
+        "/api/gerar-apresentacao/iniciar",
+        fd,
+        "Criando apresentação nova"
+      );
+      carregarAnalise(data);
+    } catch (err) {
+      showAlert(`Erro ao criar apresentação: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      refreshIcons();
+    }
   });
 
   $("btn-salvar-plano-turma").addEventListener("click", async () => {
@@ -629,6 +753,10 @@ function setupStep1() {
       li.innerHTML = `<span class="truncate font-medium text-puc-tinta">${escapeHtml(f.name)}</span><span class="text-puc-apoio shrink-0">${(f.size / 1024).toFixed(0)} KB</span>`;
       lista.appendChild(li);
     });
+    // Seleciona automaticamente o escopo mais provável (1 arquivo -> aula única; 2+ -> disciplina inteira)
+    const escopoAuto = files.length > 1 ? "plano_inteiro" : "aula_unica";
+    const radio = document.querySelector(`input[name="escopo_analise"][value="${escopoAuto}"]`);
+    if (radio) radio.checked = true;
   });
 
   $("btn-analisar").addEventListener("click", async () => {
@@ -648,6 +776,20 @@ function setupStep1() {
       if (planoFile) fd.append("plano_arquivo", planoFile);
       const planoTexto = $("input-plano-texto").value.trim();
       if (planoTexto) fd.append("plano_texto", planoTexto);
+
+      // Item 1: Se o professor enviou outro plano e marcou "Salvar como padrão da turma"
+      if (state.token && state.turmaAtivaId && $("chk-salvar-plano-padrao").checked && (planoFile || planoTexto)) {
+        const fdPlano = new FormData();
+        if (planoFile) fdPlano.append("plano_arquivo", planoFile);
+        fdPlano.append("plano_texto", planoTexto);
+        await fetch(`/api/turmas/${state.turmaAtivaId}/plano`, {
+          method: "PUT",
+          headers: authHeaders(),
+          body: fdPlano,
+        }).catch(() => {});
+      }
+      const escopoEl = document.querySelector('input[name="escopo_analise"]:checked');
+      fd.append("escopo_analise", escopoEl ? escopoEl.value : "aula_unica");
       Array.from(decksInput.files).forEach((f) => fd.append("decks", f));
 
       const data = await executarAnaliseComProgressoReal(fd);
@@ -719,6 +861,95 @@ window.irParaSlidePorId = function (deckId, slideId) {
   }
 };
 
+window.abrirItemCobertura = function (itemIdx, ev) {
+  if (ev) {
+    ev.stopPropagation();
+    ev.preventDefault();
+  }
+  const cob = state.analise?.cobertura_plano;
+  const item = cob?.itens?.[itemIdx];
+  if (!item) return;
+
+  // 1. Tenta localizar pelo slide_sugerido_id ou slides_relacionados em qualquer deck
+  const alvos = [];
+  if (item.slide_sugerido_id) alvos.push([currentDeck()?.deck_id || "deck-1", item.slide_sugerido_id]);
+  if (item.slides_relacionados && item.slides_relacionados.length) {
+    item.slides_relacionados.forEach((ref) => {
+      const partes = String(ref).split(":");
+      if (partes.length === 2) alvos.push([partes[0], partes[1]]);
+      else alvos.push([currentDeck()?.deck_id || "deck-1", partes[0]]);
+    });
+  }
+
+  for (const [dId, sId] of alvos) {
+    const dIdx = state.analise.decks.findIndex((d) => d.deck_id === dId);
+    const deckCand = dIdx >= 0 ? state.analise.decks[dIdx] : currentDeck();
+    if (!deckCand) continue;
+    const sIdx = deckCand.slides.findIndex((s) => s.id === sId);
+    if (sIdx >= 0) {
+      if (dIdx >= 0) state.deckIndex = dIdx;
+      state.slideIndex = sIdx;
+      if (state.step !== 2) goToStep(2);
+      renderListaSlidesNav();
+      renderSlideAtual();
+      refreshIcons();
+      $("slide-header-bar").scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+  }
+
+  // 2. Se o slide sugerido ainda não existe na lista, cria agora e abre direto no editor!
+  const deck = currentDeck();
+  if (!deck) return;
+  const novoId = `s-cob-${Date.now().toString(36)}`;
+  const novoSlide = {
+    id: novoId,
+    numero: deck.slides.length + 1,
+    eh_novo: true,
+    status_analise: "novo_slide",
+    original: null,
+    sugerido: {
+      titulo: item.topico || "Novo slide sugerido",
+      topicos: [
+        `Unidade: ${item.unidade || "Plano de Ensino"}`,
+        item.observacao || "Conteúdo adicionado para cobrir lacuna identificada no Plano de Ensino.",
+      ],
+      notas: `Slide criado a partir da Matriz de Cobertura para cobrir: ${item.topico}.`,
+      imagens: [],
+    },
+    justificativa: item.observacao || "Lacuna identificada no Plano de Ensino.",
+    alteracoes: [],
+    alertas_acessibilidade: [],
+    fontes: [{ titulo: `Plano de Ensino — ${item.unidade || item.topico}`, url: null, tipo: "plano_ensino" }],
+    ilustracao_url: null,
+    ilustracao_alt: null,
+    ajustes_layout: [],
+  };
+
+  deck.slides.push(novoSlide);
+  renumerarSlides(deck);
+  item.slide_sugerido_id = novoId;
+
+  const k = slideKey(deck.deck_id, novoId);
+  state.decisoes[k] = "aprovado";
+  state.edicoes[k] = {
+    titulo: novoSlide.sugerido.titulo,
+    topicos: [...novoSlide.sugerido.topicos],
+    notas: novoSlide.sugerido.notas,
+  };
+  const rec = calcularFonteRecomendadaLocal(novoSlide.sugerido.titulo, novoSlide.sugerido.topicos, false);
+  state.fontesSlide[k] = { tituloPt: rec.tituloPt, corpoPt: rec.corpoPt, manual: false };
+
+  state.slideIndex = deck.slides.length - 1;
+  renderMatrizCobertura();
+  renderListaSlidesNav();
+  renderSlideAtual();
+  refreshIcons();
+  agendarAutoSave();
+  $("slide-header-bar").scrollIntoView({ behavior: "smooth", block: "center" });
+  showAlert(`Novo slide criado para "${item.topico}" e aberto para edição.`, "success");
+};
+
 function renderMatrizCobertura() {
   const cob = state.analise.cobertura_plano;
   const card = $("matriz-cobertura-card");
@@ -740,15 +971,11 @@ function renderMatrizCobertura() {
   const labelStatus = { coberto: "Coberto", parcial: "Parcial", ausente: "Ausente" };
 
   $("matriz-cobertura-lista").innerHTML = cob.itens
-    .map((item) => {
-      let acaoHtml = "";
-      if (item.slide_sugerido_id) {
-        const dId = currentDeck()?.deck_id || "deck-1";
-        acaoHtml = `<button type="button" onclick="irParaSlidePorId('${escapeAttr(dId)}', '${escapeAttr(item.slide_sugerido_id)}')" class="text-sm font-semibold text-puc-vinho hover:underline shrink-0">Ver novo slide</button>`;
-      } else if (item.slides_relacionados && item.slides_relacionados.length) {
-        const [dId, sId] = item.slides_relacionados[0].split(":");
-        acaoHtml = `<button type="button" onclick="irParaSlidePorId('${escapeAttr(dId)}', '${escapeAttr(sId)}')" class="text-sm font-semibold text-puc-vinho hover:underline shrink-0">Ver slide</button>`;
-      }
+    .map((item, idx) => {
+      const textoBtn = item.status === "ausente"
+        ? (item.slide_sugerido_id ? "Ver novo slide" : "Criar novo slide")
+        : "Ver slide";
+      const acaoHtml = `<button type="button" onclick="abrirItemCobertura(${idx}, event)" class="text-sm font-semibold text-puc-vinho hover:underline shrink-0">${textoBtn}</button>`;
 
       return `
         <details class="py-3">
@@ -769,6 +996,88 @@ function renderMatrizCobertura() {
     .join("");
 }
 
+function renumerarSlides(deck) {
+  deck.slides.forEach((s, idx) => {
+    s.numero = idx + 1;
+  });
+}
+
+window.moverSlide = function (idx, delta) {
+  const deck = currentDeck();
+  if (!deck) return;
+  const alvo = idx + delta;
+  if (alvo < 0 || alvo >= deck.slides.length) return;
+  const [movido] = deck.slides.splice(idx, 1);
+  deck.slides.splice(alvo, 0, movido);
+  renumerarSlides(deck);
+  if (state.slideIndex === idx) state.slideIndex = alvo;
+  else if (state.slideIndex === alvo) state.slideIndex = idx;
+  renderListaSlidesNav();
+  renderSlideAtual();
+  refreshIcons();
+  agendarAutoSave();
+};
+
+window.onDragStartSlide = function (idx) {
+  state.dragSlideIndex = idx;
+};
+
+window.onDragOverSlide = function (e) {
+  e.preventDefault();
+};
+
+window.onDropSlide = function (alvoIdx) {
+  const origemIdx = state.dragSlideIndex;
+  state.dragSlideIndex = null;
+  const deck = currentDeck();
+  if (!deck || origemIdx === null || origemIdx === alvoIdx) return;
+  const [movido] = deck.slides.splice(origemIdx, 1);
+  deck.slides.splice(alvoIdx, 0, movido);
+  renumerarSlides(deck);
+  state.slideIndex = alvoIdx;
+  renderListaSlidesNav();
+  renderSlideAtual();
+  refreshIcons();
+  agendarAutoSave();
+};
+
+function adicionarSlideEmBranco() {
+  const deck = currentDeck();
+  if (!deck) return;
+  const novoId = `s-blank-${Date.now().toString(36)}`;
+  const novoSlide = {
+    id: novoId,
+    numero: deck.slides.length + 1,
+    eh_novo: true,
+    status_analise: "novo_slide",
+    original: null,
+    sugerido: { titulo: "", topicos: [], notas: "", imagens: [] },
+    justificativa: "Slide em branco adicionado manualmente pelo professor.",
+    alteracoes: [],
+    alertas_acessibilidade: [],
+    fontes: [],
+    ilustracao_url: null,
+    ilustracao_alt: null,
+    ajustes_layout: [],
+  };
+  const posInserir = Math.min(deck.slides.length, state.slideIndex + 1);
+  deck.slides.splice(posInserir, 0, novoSlide);
+  renumerarSlides(deck);
+
+  const k = slideKey(deck.deck_id, novoId);
+  state.decisoes[k] = "aprovado";
+  state.edicoes[k] = { titulo: "", topicos: [], notas: "" };
+  state.fontesSlide[k] = { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO, manual: false };
+  state.layoutSlide[k] = verificarTransbordoLocal("", [], FONTE_TITULO_PADRAO, FONTE_CORPO_PADRAO, false);
+
+  state.slideIndex = posInserir;
+  renderListaSlidesNav();
+  renderSlideAtual();
+  refreshIcons();
+  agendarAutoSave();
+  $("edit-sugerido-titulo").focus();
+}
+
 function renderListaSlidesNav() {
   const deck = currentDeck();
   const nav = $("lista-slides-nav");
@@ -782,14 +1091,31 @@ function renderListaSlidesNav() {
       if (dec === "aprovado") aprovados++;
       const active = idx === state.slideIndex;
       const st = nivelStatusSlide(s, state.layoutSlide[k]);
-      const numTxt = s.eh_novo ? "Novo" : String(s.numero).padStart(2, "0");
+      const numTxt = String(idx + 1).padStart(2, "0");
+      const titDisplay = (state.edicoes[k]?.titulo || s.sugerido.titulo || "Slide em branco");
       return `
-        <button onclick="selecionarSlide(${idx})"
-          class="w-full text-left px-3 py-2.5 rounded-lg flex items-center gap-2.5 transition ${active ? "bg-puc-suave text-puc-vinho font-semibold" : "hover:bg-zinc-100 text-puc-tinta"}">
-          <span class="w-2 h-2 rounded-full shrink-0 ${st.corPonto}" title="${escapeHtml(st.texto)}"></span>
-          <span class="text-sm text-puc-apoio shrink-0">${numTxt}</span>
-          <span class="text-sm truncate flex-1">${escapeHtml(s.sugerido.titulo)}</span>
-        </button>
+        <div draggable="true"
+             ondragstart="onDragStartSlide(${idx})"
+             ondragover="onDragOverSlide(event)"
+             ondrop="onDropSlide(${idx})"
+             class="group flex items-center gap-1 rounded-lg transition ${active ? "bg-puc-suave" : "hover:bg-zinc-100"}">
+          <button type="button" onclick="selecionarSlide(${idx})"
+            class="flex-1 min-w-0 text-left px-2.5 py-2.5 flex items-center gap-2 ${active ? "text-puc-vinho font-semibold" : "text-puc-tinta"}">
+            <span class="w-2 h-2 rounded-full shrink-0 ${st.corPonto}" title="${escapeHtml(st.texto)}"></span>
+            <span class="text-sm text-puc-apoio shrink-0">${numTxt}</span>
+            <span class="text-sm truncate flex-1">${escapeHtml(titDisplay)}</span>
+          </button>
+          <div class="flex items-center pr-1 opacity-70 group-hover:opacity-100">
+            <button type="button" onclick="moverSlide(${idx}, -1)" aria-label="Mover slide ${idx + 1} para cima" title="Mover para cima"
+              class="p-1 rounded hover:bg-zinc-200 text-puc-apoio disabled:opacity-25" ${idx === 0 ? "disabled" : ""}>
+              <i data-lucide="arrow-up"></i>
+            </button>
+            <button type="button" onclick="moverSlide(${idx}, 1)" aria-label="Mover slide ${idx + 1} para baixo" title="Mover para baixo"
+              class="p-1 rounded hover:bg-zinc-200 text-puc-apoio disabled:opacity-25" ${idx === deck.slides.length - 1 ? "disabled" : ""}>
+              <i data-lucide="arrow-down"></i>
+            </button>
+          </div>
+        </div>
       `;
     })
     .join("");
@@ -845,14 +1171,26 @@ function atualizarPreviewEVerificacaoLayout() {
 
   const k = slideKey(deck.deck_id, slide.id);
   const ed = state.edicoes[k];
-  const f = state.fontesSlide[k] || { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO };
   const temImg = Boolean(slide.ilustracao_url || (slide.original?.imagens || []).some((i) => i.url));
+  const rec = calcularFonteRecomendadaLocal(ed.titulo, ed.topicos || [], temImg);
+
+  // Item 9: aplica automaticamente a fonte recomendada se o usuário não personalizou manualmente
+  if (!state.fontesSlide[k] || !state.fontesSlide[k].manual) {
+    state.fontesSlide[k] = { tituloPt: rec.tituloPt, corpoPt: rec.corpoPt, manual: false };
+  }
+  const f = state.fontesSlide[k];
 
   // Atualiza controles
   $("input-fonte-titulo").value = f.tituloPt;
   $("val-fonte-titulo").textContent = `${f.tituloPt}pt`;
   $("input-fonte-corpo").value = f.corpoPt;
   $("val-fonte-corpo").textContent = `${f.corpoPt}pt`;
+  const infoRec = $("info-fonte-recomendada");
+  if (infoRec) {
+    infoRec.textContent = f.manual
+      ? `Tamanho recomendado: ${rec.corpoPt}pt (ajuste manual mantido)`
+      : `Tamanho recomendado: ${rec.corpoPt}pt (aplicado automaticamente)`;
+  }
 
   const avisoIlegivel = f.corpoPt < FONTE_MINIMA || f.tituloPt < FONTE_MINIMA;
   $("aviso-fonte-ilegivel").classList.toggle("hidden", !avisoIlegivel);
@@ -1174,6 +1512,8 @@ function setupStep2() {
     $(id).addEventListener("input", salvarEdicaoAtual);
   });
 
+  $("btn-adicionar-slide").addEventListener("click", adicionarSlideEmBranco);
+
   const atualizarFonte = () => {
     const deck = currentDeck();
     const slide = currentSlide();
@@ -1182,6 +1522,7 @@ function setupStep2() {
     state.fontesSlide[k] = {
       tituloPt: Number($("input-fonte-titulo").value),
       corpoPt: Number($("input-fonte-corpo").value),
+      manual: true,
     };
     atualizarPreviewEVerificacaoLayout();
     renderListaSlidesNav();
@@ -1195,7 +1536,10 @@ function setupStep2() {
     const slide = currentSlide();
     if (!deck || !slide) return;
     const k = slideKey(deck.deck_id, slide.id);
-    state.fontesSlide[k] = { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO };
+    const ed = state.edicoes[k];
+    const temImg = Boolean(slide.ilustracao_url || (slide.original?.imagens || []).some((i) => i.url));
+    const rec = calcularFonteRecomendadaLocal(ed.titulo, ed.topicos || [], temImg);
+    state.fontesSlide[k] = { tituloPt: rec.tituloPt, corpoPt: rec.corpoPt, manual: false };
     atualizarPreviewEVerificacaoLayout();
     renderListaSlidesNav();
     refreshIcons();
@@ -1328,6 +1672,23 @@ function renderStep3() {
 
   $("resumo-exportacao").textContent =
     `Resumo: ${aprovados} aprovados · ${originais} originais mantidos · ${novos} novos slides · ${descartados} removidos`;
+
+  // Item 5: Sem apresentação base, desabilita "Manter design original" com explicação clara
+  const temBase = state.analise?.tem_arquivo_base !== false;
+  const chkPres = $("chk-preservar-design");
+  const lblPres = $("label-preservar-design");
+  const descPres = $("desc-preservar-design");
+  if (!temBase) {
+    state.preservarDesign = false;
+    chkPres.checked = false;
+    chkPres.disabled = true;
+    if (lblPres) lblPres.classList.add("opacity-60", "cursor-not-allowed");
+    if (descPres) descPres.textContent = "Disponível só quando há uma apresentação base enviada. Escolha um dos 3 templates abaixo.";
+  } else {
+    chkPres.disabled = false;
+    if (lblPres) lblPres.classList.remove("opacity-60", "cursor-not-allowed");
+    if (descPres) descPres.textContent = "Em PPTX, preserva o template original evitando sobrepor imagens. Em PDF, converte em PPTX editável preservando fundo/logos e ajustando o contraste real do texto.";
+  }
 
   atualizarCardsTema();
 }
@@ -1570,10 +1931,12 @@ function setupModais() {
   });
 
   const modalStatus = $("modal-status");
-  $("btn-status-sistema").addEventListener("click", async () => {
+  const abrirStatus = async () => {
     await carregarStatusSistema();
     modalStatus.classList.remove("hidden");
-  });
+  };
+  $("btn-status-sistema").addEventListener("click", abrirStatus);
+  $("btn-footer-status").addEventListener("click", abrirStatus);
   $("btn-fechar-modal-status").addEventListener("click", () => modalStatus.classList.add("hidden"));
   modalStatus.addEventListener("click", (e) => {
     if (e.target === modalStatus) modalStatus.classList.add("hidden");

@@ -64,8 +64,8 @@ def test_exportar_pptx_tres_temas():
         assert "application/vnd.openxmlformats-officedocument.presentationml.presentation" in resp.headers["content-type"]
 
         prs = Presentation(io.BytesIO(resp.content))
-        # Capa + 4 slides aprovados + 1 slide final de Referências da Aula (1 descartado ficou de fora)
-        assert len(prs.slides) == 6
+        # Capa + 4 slides aprovados + Referências da Aula (com continuação automática se exceder)
+        assert len(prs.slides) >= 6
 
         # Verifica que há fontes legíveis (>= 18pt) nos títulos e tópicos de conteúdo
         tamanhos = []

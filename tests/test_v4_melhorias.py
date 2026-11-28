@@ -35,7 +35,15 @@ def test_2_1_historico_metricas_e_job_progresso_real(tmp_path: Path, monkeypatch
     assert est_calibrada > est_inicial
 
     # Testa /api/analisar/iniciar + polling /api/analisar/status/{job_id}
-    def fake_analisar(decks_entrada, plano_ensino=None, sessao_id=None, *, usar_grounding=True, on_progress=None):
+    def fake_analisar(
+        decks_entrada,
+        plano_ensino=None,
+        sessao_id=None,
+        *,
+        usar_grounding=True,
+        escopo_analise="aula_unica",
+        on_progress=None,
+    ):
         if on_progress:
             on_progress("Analisando slide 1 de 1", 1, 1)
         return AnaliseResponse(
@@ -197,3 +205,13 @@ def test_2_5_verificar_transbordo_texto():
     assert d["transborda"] is True
     assert d["sugerir_dividir"] is True
     assert "2 slides" in d["mensagem"]
+
+
+def test_escopo_aula_unica_no_prompt():
+    prompt_aula = analisador._montar_prompt_curadoria_plano(
+        [{"deck_id": "deck-1", "nome_arquivo": "Aula02_Stakeholders.pdf", "slides": []}],
+        "RA1: Stakeholders\nRA5: Rastreabilidade",
+        escopo_analise="aula_unica",
+    )
+    assert "APENAS ESTA AULA" in prompt_aula
+    assert "NÃO cobre nem marque como \"ausente\"" in prompt_aula

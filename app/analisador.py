@@ -403,8 +403,18 @@ Responda EXCLUSIVAMENTE em JSON válido no formato:
 def _montar_prompt_curadoria_plano(
     resumo_decks: list[dict[str, Any]],
     plano_ensino: str,
+    escopo_analise: str = "plano_inteiro",
 ) -> str:
-    return f"""Você é um curador acadêmico da PUCPR auditando se o conjunto de apresentações enviado cobre TODO o Plano de Ensino vigente.
+    if escopo_analise == "aula_unica":
+        instrucao_escopo = """ESCOPO: APENAS ESTA AULA (AULA ÚNICA).
+1. Identifique, pelo nome do arquivo e pelos títulos dos slides enviados, qual unidade/aula/RA específico do Plano de Ensino esta apresentação aborda.
+2. Extraia APENAS os tópicos, subtópicos e objetivos do Plano de Ensino que pertencem a ESTA aula/unidade (entre 3 e 6 itens específicos desta aula).
+3. NÃO cobre nem marque como "ausente" conteúdos que claramente pertencem a outras aulas ou unidades futuras do semestre!"""
+    else:
+        instrucao_escopo = """ESCOPO: DISCIPLINA INTEIRA (PLANO COMPLETO).
+1. Extraia os principais tópicos/unidades de TODO o Plano de Ensino (entre 3 e 10 itens representativos da disciplina inteira)."""
+
+    return f"""Você é um curador acadêmico da PUCPR auditando a cobertura de materiais de aula em relação ao Plano de Ensino vigente.
 
 PLANO DE ENSINO VIGENTE:
 {plano_ensino[:12000]}
@@ -412,13 +422,14 @@ PLANO DE ENSINO VIGENTE:
 RESUMO DOS SLIDES ENVIADOS (POR DECK):
 {json.dumps(resumo_decks, ensure_ascii=False, indent=2)}
 
+{instrucao_escopo}
+
 TAREFA:
-1. Extraia os principais tópicos/unidades do Plano de Ensino (entre 3 e 10 itens representativos).
-2. Para cada item, classifique a cobertura nos slides enviados:
-   - `status`: "coberto" (bem atendido), "parcial" (existe mas está incompleto ou desatualizado), "ausente" (não aparece em nenhum slide).
-   - `slides_relacionados`: lista no formato ["deck-1:s2", ...] (vazia se ausente).
-   - `observacao`: explicação objetiva para o professor.
-3. Para itens "ausente" (até no máximo 3), crie um `novo_slide` sugerido com `titulo`, `topicos` (3 a 4 bullets concisos), `notas`, `justificativa` e `referencias` (citando o Plano de Ensino com `tipo: "plano_ensino"` e/ou fonte real da busca `tipo: "web_verificada"` — nunca invente URLs).
+- Para cada item extraído dentro do escopo acima, classifique a cobertura nos slides enviados:
+  - `status`: "coberto" (bem atendido), "parcial" (existe mas está incompleto ou desatualizado), "ausente" (deveria estar neste escopo, mas não aparece em nenhum slide).
+  - `slides_relacionados`: lista no formato ["deck-1:s2", ...] (vazia se ausente).
+  - `observacao`: explicação objetiva para o professor.
+- Para itens "ausente" dentro do escopo (até no máximo 3), crie um `novo_slide` sugerido com `titulo`, `topicos` (3 a 4 bullets concisos), `notas`, `justificativa` e `referencias` (citando a Bibliografia/Plano de Ensino com `tipo: "plano_ensino"` e/ou fonte real da busca `tipo: "web_verificada"` — nunca invente URLs).
 
 Responda EXCLUSIVAMENTE em JSON válido no formato:
 {{
@@ -583,8 +594,9 @@ def auditar_cobertura_plano(
     plano_ensino: str,
     *,
     usar_grounding: bool = True,
+    escopo_analise: str = "plano_inteiro",
 ) -> CoberturaPlano:
-    """Cruza todos os decks com o Plano de Ensino, monta CoberturaPlano e injeta novos slides para lacunas."""
+    """Cruza os decks com o Plano de Ensino (aula única ou plano inteiro), monta CoberturaPlano e sugere novos slides."""
     urls_plano = extrair_urls_texto(plano_ensino)
     resumo_decks = [
         {
@@ -605,7 +617,7 @@ def auditar_cobertura_plano(
         for d in decks
     ]
 
-    prompt = _montar_prompt_curadoria_plano(resumo_decks, plano_ensino)
+    prompt = _montar_prompt_curadoria_plano(resumo_decks, plano_ensino, escopo_analise=escopo_analise)
     texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
     dados = _CuradoriaPlanoIASaida.model_validate(_extrair_json(texto_resp))
 
@@ -660,10 +672,17 @@ def auditar_cobertura_plano(
         deck_alvo.lacunas_plano.append(f"{ns.unidade}: {ns.topico}")
         seq_novo += 1
 
-        # Vincula o novo slide ao item ausente correspondente
+        # Vincula o novo slide ao item ausente correspondente (match por texto ou próximo ausente livre)
+        vinculado = False
         for item in itens:
             if item.status == "ausente" and item.slide_sugerido_id is None:
-                if ns.topico.lower()[:20] in item.topico.lower() or item.unidade.lower() == ns.unidade.lower():
+                if ns.topico.lower()[:18] in item.topico.lower() or item.unidade.lower() == ns.unidade.lower():
+                    item.slide_sugerido_id = novo_id
+                    vinculado = True
+                    break
+        if not vinculado:
+            for item in itens:
+                if item.status == "ausente" and item.slide_sugerido_id is None:
                     item.slide_sugerido_id = novo_id
                     break
 
@@ -689,6 +708,7 @@ def analisar_materiais(
     sessao_id: str | None = None,
     *,
     usar_grounding: bool = True,
+    escopo_analise: str = "plano_inteiro",
     on_progress: Callable[[str, int, int], None] | None = None,
 ) -> AnaliseResponse:
     """Pipeline completo da Pessoa 1: analisa 1+ decks e audita cobertura contra o Plano de Ensino."""
@@ -719,11 +739,17 @@ def analisar_materiais(
     cobertura = None
     if plano_limpo and decks_analisados:
         if on_progress:
-            on_progress("Auditando cobertura do Plano de Ensino e gerando novos slides", total_slides, total_slides)
+            msg_cob = (
+                "Auditando cobertura desta aula no Plano de Ensino"
+                if escopo_analise == "aula_unica"
+                else "Auditando cobertura do Plano de Ensino completo"
+            )
+            on_progress(msg_cob, total_slides, total_slides)
         cobertura = auditar_cobertura_plano(
             decks_analisados,
             plano_limpo,
             usar_grounding=usar_grounding,
+            escopo_analise=escopo_analise,
         )
 
     return AnaliseResponse(
@@ -794,4 +820,124 @@ Responda EXCLUSIVAMENTE em JSON:
         justificativa_pedagogica=dados.justificativa_pedagogica.strip(),
         verificada=verificada,
         texto_pronto_copiar=texto_copiar,
+    )
+
+
+class _SlideGeradoIA(BaseModel):
+    titulo: str
+    topicos: list[str] = Field(default_factory=list)
+    notas: str = ""
+    referencias: list[Fonte] = Field(default_factory=list)
+
+
+class _DeckNovoIASaida(BaseModel):
+    resumo_geral: str = ""
+    slides: list[_SlideGeradoIA] = Field(default_factory=list)
+
+
+def gerar_apresentacao_do_plano(
+    tema_aula: str,
+    plano_ensino: str,
+    *,
+    nome_materia: str = "",
+    sessao_id: str | None = None,
+    usar_grounding: bool = True,
+    on_progress: Callable[[str, int, int], None] | None = None,
+) -> AnaliseResponse:
+    """Itens 4, 5 e 6: Gera um deck novo aprofundado (8–12 slides) com RAs/IDs, conceitos,
+    exemplos práticos, atividade, bibliografia real do plano e notas detalhadas do apresentador."""
+    sid = sessao_id or str(uuid.uuid4())[:8]
+    if on_progress:
+        on_progress("Lendo Plano de Ensino e extraindo bibliografia", 1, 10)
+    biblio = extrair_bibliografia_plano(plano_ensino)
+    urls_plano = extrair_urls_texto(plano_ensino)
+    biblio_txt = "\n".join(f"- {b}" for b in biblio) if biblio else "(extrair do plano acima)"
+
+    prompt = f"""Você é um professor universitário e curador acadêmico sênior da PUCPR criando uma apresentação didática NOVA, aprofundada e pronta para uma aula universitária completa.
+
+MATÉRIA: {nome_materia or "Disciplina universitária PUCPR"}
+AULA / TEMA SOLICITADO: {tema_aula}
+
+PLANO DE ENSINO VIGENTE:
+{plano_ensino[:12000]}
+
+BIBLIOGRAFIA DO PLANO DE ENSINO (FONTE OBRIGATÓRIA — NÃO INVENTE OBRAS):
+{biblio_txt}
+
+ESTRUTURA OBRIGATÓRIA (crie entre 8 e 12 slides bem distribuídos, sem lotar um único slide):
+- Slide 1: Capa da aula (título da aula, matéria e contexto no semestre).
+- Slide 2: Objetivos de Aprendizagem citando literalmente os RAs / IDs e competências correspondentes do Plano de Ensino.
+- Slides 3 a 8 (ou 9): Desenvolvimento aprofundado dos conceitos da ementa para esta aula:
+  * Cada slide deve abordar UM subconceito claro com explicação substancial e/ou exemplo prático real do domínio.
+  * Máximo de 4 tópicos objetivos por slide (até 65 palavras no slide, sem marcadores "•" ou "-" digitados no início do texto) para caber em fonte 22–24pt sem transbordar.
+  * Distribua o conteúdo em mais slides em vez de condensar tudo em um só.
+- Penúltimo slide: Atividade prática estruturada para a turma (objetivo, passos, tempo sugerido e critério de entrega).
+- Último slide: Referências bibliográficas da aula usando exclusivamente obras reais presentes na Bibliografia do Plano de Ensino.
+
+REGRAS ESTRITAS:
+1. NÃO invente conteúdo, estatísticas, autores, obras ou URLs. Baseie tudo no Plano de Ensino e na bibliografia indicada nele (`tipo: "plano_ensino"`, `url: null`).
+2. Preencha `notas` de CADA slide com uma explicação detalhada para o professor (3 a 5 frases: roteiro de fala, conexões conceituais, exemplo extra e citação da obra da bibliografia).
+3. NÃO coloque marcadores ("•", "-", "*") no início das strings de `topicos`.
+
+Responda EXCLUSIVAMENTE em JSON válido:
+{{
+  "resumo_geral": "Apresentação aprofundada criada para ...",
+  "slides": [
+    {{
+      "titulo": "...",
+      "topicos": ["Tópico 1 completo e objetivo", "Tópico 2..."],
+      "notas": "Explicação detalhada para o professor falar em sala, citando a bibliografia do plano.",
+      "referencias": [{{"titulo": "...", "url": null, "tipo": "plano_ensino", "trecho_evidencia": "..."}}]
+    }}
+  ]
+}}"""
+
+    if on_progress:
+        on_progress("Gerando estrutura e conteúdo aprofundado com Gemini", 3, 10)
+    texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
+    dados = _DeckNovoIASaida.model_validate(_extrair_json(texto_resp))
+
+    total_gerados = max(1, len(dados.slides))
+    slides_out: list[SlideAnalise] = []
+    for idx, sg in enumerate(dados.slides, start=1):
+        if on_progress:
+            on_progress(f"Verificando layout e fontes do slide {idx} de {total_gerados}", idx, total_gerados)
+        refs = blindar_fontes(sg.referencias, urls_grounding, urls_plano)
+        lay = verificar_transbordo_slide(sg.titulo, sg.topicos, tamanho_corpo_pt=24)
+        alertas = (
+            [AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)]
+            if lay.transborda
+            else []
+        )
+        slides_out.append(
+            SlideAnalise(
+                id=f"s{idx}",
+                numero=idx,
+                eh_novo=True,
+                status_analise="acessibilidade" if alertas else "ok",
+                original=None,
+                sugerido=SlideConteudo(titulo=sg.titulo, topicos=sg.topicos, notas=sg.notas, imagens=[]),
+                justificativa=f"Slide gerado a partir do Plano de Ensino para '{tema_aula}'.",
+                alteracoes=[],
+                alertas_acessibilidade=alertas,
+                fontes=refs,
+            )
+        )
+
+    nome_arq = re.sub(r"[^\w\-]+", "_", tema_aula.strip())[:48].strip("_") or "Nova_Apresentacao"
+    deck = DeckAnalise(
+        deck_id="deck-1",
+        nome_arquivo=f"{nome_arq}.pptx",
+        resumo_geral=dados.resumo_geral or f"Apresentação criada com {len(slides_out)} slides para '{tema_aula}'.",
+        lacunas_plano=[],
+        score_acessibilidade_antes=100,
+        slides=slides_out,
+    )
+
+    return AnaliseResponse(
+        sessao_id=sid,
+        tem_plano_ensino=True,
+        tem_arquivo_base=False,
+        cobertura_plano=None,
+        decks=[deck],
     )

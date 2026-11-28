@@ -52,19 +52,19 @@
   </style>
 </head>
 <body class="min-h-screen flex flex-col antialiased">
-  <!-- Barra Institucional PUCPR -->
+  <!-- Faixa Institucional PUCPR (maior, sem aperto — Item 1) -->
   <div class="bg-puc-vinho text-white">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-11 flex items-center justify-between gap-4">
-      <div class="flex items-center gap-3 min-w-0">
-        <img src="/logo/pucpr_logo_branco.png" alt="PUCPR" class="h-6 w-auto object-contain shrink-0">
-        <span class="text-sm text-white/90 truncate hidden sm:inline">Curadoria de Materiais Didáticos</span>
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-4 min-w-0">
+        <img src="/logo/pucpr_logo_branco.png" alt="PUCPR" class="h-9 w-auto object-contain shrink-0">
+        <span class="text-base font-medium text-white/95 truncate hidden sm:inline">Curadoria de Materiais Didáticos</span>
       </div>
-      <div class="flex items-center gap-3 shrink-0 text-sm">
-        <span id="header-prof-nome" class="font-medium text-white/95 truncate max-w-[160px] sm:max-w-none">Visitante</span>
-        <button id="btn-abrir-login" type="button" class="px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 font-medium transition">
+      <div class="flex items-center gap-4 shrink-0">
+        <span id="header-prof-nome" class="text-base font-medium text-white/95 truncate max-w-[180px] sm:max-w-none">Visitante</span>
+        <button id="btn-abrir-login" type="button" class="px-4 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-sm font-semibold transition">
           Entrar
         </button>
-        <button id="btn-sair" type="button" class="hidden px-3 py-1 rounded-lg bg-white/15 hover:bg-white/25 font-medium transition">
+        <button id="btn-sair" type="button" class="hidden px-4 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-sm font-semibold transition">
           Sair
         </button>
       </div>
@@ -72,7 +72,7 @@
   </div>
   <div class="h-0.5 bg-puc-ouro"></div>
 
-  <!-- Cabeçalho Principal -->
+  <!-- Cabeçalho Principal (tamanho compacto anterior — Item 1) -->
   <header class="header-glass border-b border-zinc-200 sticky top-0 z-30">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-wrap items-center justify-between gap-4">
       <div class="flex items-center gap-3">
@@ -163,9 +163,9 @@
 
       <!-- Grade Principal de Envio -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        <!-- Plano de Ensino -->
-        <div class="painel p-6 space-y-5">
-          <div class="space-y-1">
+        <!-- Plano de Ensino (Item 1: reaproveitamento automático) -->
+        <div class="painel p-6 space-y-6">
+          <div class="space-y-2">
             <div class="flex items-center justify-between gap-2">
               <h2 class="font-editorial text-xl font-bold text-puc-tinta">Plano de Ensino</h2>
               <span class="text-sm font-medium text-puc-apoio">Recomendado</span>
@@ -175,52 +175,118 @@
             </p>
           </div>
 
-          <label class="flex flex-col items-center justify-center gap-1.5 border border-dashed border-zinc-400 hover:border-puc-vinho rounded-xl p-5 text-center cursor-pointer transition bg-puc-papel">
-            <input id="input-plano-arquivo" type="file" accept=".pdf,.docx,.txt" class="hidden">
-            <i data-lucide="file-text" class="text-puc-vinho"></i>
-            <span class="text-sm font-semibold text-puc-tinta" id="label-plano-arquivo">Selecionar PDF ou DOCX do Plano de Ensino</span>
-            <span class="text-sm text-puc-apoio">Ou cole a ementa e bibliografia abaixo</span>
-          </label>
-
-          <div class="space-y-1.5">
-            <div class="flex items-center justify-between">
-              <label for="input-plano-texto" class="text-sm font-semibold text-puc-tinta">Conteúdo e bibliografia</label>
-              <button id="btn-salvar-plano-turma" type="button" class="hidden text-sm font-semibold text-puc-vinho hover:underline">
-                Salvar plano na turma
-              </button>
+          <!-- Banner de plano reaproveitado da turma -->
+          <div id="plano-reaproveitado-box" class="hidden space-y-3 pb-4 border-b border-zinc-200">
+            <div class="flex items-start gap-2.5 text-sm text-emerald-800">
+              <i data-lucide="file-check-2" class="mt-0.5 text-emerald-700"></i>
+              <div class="space-y-1 flex-1 min-w-0">
+                <p id="plano-reaproveitado-texto" class="font-semibold"></p>
+                <details>
+                  <summary class="text-sm font-semibold text-puc-vinho hover:underline">Ver conteúdo</summary>
+                  <pre id="plano-reaproveitado-preview" class="mt-2 whitespace-pre-wrap text-sm text-puc-tinta bg-puc-papel p-3 rounded-lg max-h-48 overflow-y-auto font-sans"></pre>
+                </details>
+              </div>
             </div>
-            <textarea id="input-plano-texto" rows="5" placeholder="Cole a ementa, unidades e bibliografia básica/complementar..."
-              class="w-full rounded-lg border border-zinc-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho"></textarea>
+            <button id="btn-trocar-plano" type="button" class="text-sm font-semibold text-puc-vinho hover:underline">
+              Enviar outro plano de ensino
+            </button>
+          </div>
+
+          <div id="plano-upload-container" class="space-y-4">
+            <label class="flex flex-col items-center justify-center gap-2 border border-dashed border-zinc-400 hover:border-puc-vinho rounded-xl p-5 text-center cursor-pointer transition bg-puc-papel">
+              <input id="input-plano-arquivo" type="file" accept=".pdf,.docx,.txt" class="hidden">
+              <i data-lucide="file-text" class="text-puc-vinho"></i>
+              <span class="text-sm font-semibold text-puc-tinta" id="label-plano-arquivo">Selecionar PDF ou DOCX do Plano de Ensino</span>
+              <span class="text-sm text-puc-apoio">Ou cole a ementa e bibliografia abaixo</span>
+            </label>
+
+            <div class="space-y-2">
+              <div class="flex items-center justify-between">
+                <label for="input-plano-texto" class="text-sm font-semibold text-puc-tinta">Conteúdo e bibliografia</label>
+                <button id="btn-salvar-plano-turma" type="button" class="hidden text-sm font-semibold text-puc-vinho hover:underline">
+                  Salvar plano na turma
+                </button>
+              </div>
+              <textarea id="input-plano-texto" rows="5" placeholder="Cole a ementa, unidades e bibliografia básica/complementar..."
+                class="w-full rounded-lg border border-zinc-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho"></textarea>
+            </div>
+
+            <label id="wrap-salvar-plano-padrao" class="hidden items-center gap-2 text-sm text-puc-tinta cursor-pointer">
+              <input id="chk-salvar-plano-padrao" type="checkbox" class="h-4 w-4 accent-puc-vinho rounded">
+              Salvar este novo plano como padrão da turma
+            </label>
           </div>
         </div>
 
-        <!-- Apresentações Antigas -->
-        <div class="painel p-6 space-y-5 flex flex-col justify-between">
-          <div class="space-y-5">
-            <div class="space-y-1">
-              <div class="flex items-center justify-between gap-2">
-                <h2 class="font-editorial text-xl font-bold text-puc-tinta">Apresentações antigas</h2>
-                <span class="text-sm font-semibold text-puc-vinho">Obrigatório</span>
-              </div>
-              <p class="text-sm text-puc-apoio">
-                Envie um ou mais arquivos <strong>.pptx</strong> ou <strong>.pdf</strong>. PDFs podem ser convertidos em PPTX editável preservando o design.
-              </p>
+        <!-- Apresentações: Atualizar antiga OU Criar apresentação nova (Item 5) -->
+        <div class="painel p-6 space-y-6 flex flex-col justify-between">
+          <div class="space-y-6">
+            <div class="flex rounded-lg bg-zinc-100 p-1 text-sm font-semibold">
+              <button id="tab-modo-atualizar" type="button" class="flex-1 py-2 rounded-md bg-white text-puc-tinta shadow-xs transition">
+                Atualizar apresentação antiga
+              </button>
+              <button id="tab-modo-criar" type="button" class="flex-1 py-2 rounded-md text-puc-apoio hover:text-puc-tinta transition">
+                Criar apresentação nova
+              </button>
             </div>
 
-            <label class="flex flex-col items-center justify-center gap-1.5 border border-dashed border-zinc-400 hover:border-puc-vinho rounded-xl p-7 text-center cursor-pointer transition bg-puc-papel">
-              <input id="input-decks" type="file" accept=".pptx,.pdf" multiple class="hidden">
-              <i data-lucide="upload" class="text-puc-vinho"></i>
-              <span class="text-sm font-semibold text-puc-tinta">Selecionar arquivos PPTX ou PDF</span>
-              <span class="text-sm text-puc-apoio">Você pode selecionar vários arquivos de uma vez</span>
-            </label>
+            <!-- Modo A: Atualizar apresentação antiga -->
+            <div id="painel-modo-atualizar" class="space-y-5">
+              <p class="text-sm text-puc-apoio">
+                Envie um ou mais arquivos <strong>.pptx</strong> ou <strong>.pdf</strong> para revisão e atualização.
+              </p>
 
-            <ul id="lista-decks-selecionados" class="divide-y divide-zinc-200 text-sm"></ul>
+              <label class="flex flex-col items-center justify-center gap-2 border border-dashed border-zinc-400 hover:border-puc-vinho rounded-xl p-6 text-center cursor-pointer transition bg-puc-papel">
+                <input id="input-decks" type="file" accept=".pptx,.pdf" multiple class="hidden">
+                <i data-lucide="upload" class="text-puc-vinho"></i>
+                <span class="text-sm font-semibold text-puc-tinta">Selecionar arquivos PPTX ou PDF</span>
+                <span class="text-sm text-puc-apoio">Você pode selecionar vários arquivos de uma vez</span>
+              </label>
+
+              <ul id="lista-decks-selecionados" class="divide-y divide-zinc-200 text-sm"></ul>
+
+              <div class="pt-4 border-t border-zinc-200 space-y-2">
+                <span class="block text-sm font-semibold text-puc-tinta">Escopo da verificação no Plano de Ensino</span>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                  <label class="flex items-start gap-2.5 p-3 rounded-lg border border-zinc-300 bg-puc-papel cursor-pointer hover:border-puc-vinho transition">
+                    <input type="radio" name="escopo_analise" value="aula_unica" checked class="mt-0.5 accent-puc-vinho">
+                    <span>
+                      <strong class="block text-puc-tinta">Apenas esta aula</strong>
+                      <span class="text-puc-apoio">Audita só o tema desta apresentação no plano.</span>
+                    </span>
+                  </label>
+                  <label class="flex items-start gap-2.5 p-3 rounded-lg border border-zinc-300 bg-puc-papel cursor-pointer hover:border-puc-vinho transition">
+                    <input type="radio" name="escopo_analise" value="plano_inteiro" class="mt-0.5 accent-puc-vinho">
+                    <span>
+                      <strong class="block text-puc-tinta">Disciplina inteira</strong>
+                      <span class="text-puc-apoio">Verifica 100% da ementa (várias aulas).</span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- Modo B: Criar apresentação nova a partir do Plano de Ensino -->
+            <div id="painel-modo-criar" class="hidden space-y-4">
+              <p class="text-sm text-puc-apoio">
+                Gere um deck completo (capa, objetivos ligados aos RAs, conteúdo, atividade e referências da bibliografia) a partir de uma aula ou tema do Plano de Ensino.
+              </p>
+              <div class="space-y-2">
+                <label for="input-tema-nova-aula" class="block text-sm font-semibold text-puc-tinta">Aula ou tema do Plano de Ensino</label>
+                <input id="input-tema-nova-aula" type="text" placeholder="Ex.: TE3 – Análise de Requisitos"
+                  class="w-full rounded-lg border border-zinc-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho">
+              </div>
+            </div>
           </div>
 
           <div class="pt-5 border-t border-zinc-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
             <button id="btn-analisar" class="flex-1 inline-flex items-center justify-center gap-2 bg-puc-vinho hover:bg-puc-escuro text-white font-semibold py-3 px-5 rounded-xl text-sm transition disabled:opacity-50">
               <i data-lucide="sparkles"></i>
-              Analisar materiais
+              <span>Analisar materiais</span>
+            </button>
+            <button id="btn-gerar-apresentacao" type="button" class="hidden flex-1 inline-flex items-center justify-center gap-2 bg-puc-vinho hover:bg-puc-escuro text-white font-semibold py-3 px-5 rounded-xl text-sm transition disabled:opacity-50">
+              <i data-lucide="file-plus-2"></i>
+              <span>Criar apresentação</span>
             </button>
             <button id="btn-exemplo" type="button" class="inline-flex items-center justify-center gap-2 border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta font-semibold py-3 px-4 rounded-xl text-sm transition">
               Carregar exemplo pronto
@@ -277,13 +343,19 @@
 
       <!-- Grade Principal: Sidebar limpa + Painel do Slide -->
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <!-- Barra lateral minimalista (apenas número, título e ponto de status) -->
-        <aside class="hidden lg:block lg:col-span-3 painel p-4 space-y-3 lg:sticky lg:top-20">
+        <!-- Barra lateral minimalista com reordenação e adicionar slide (Itens 7 e 8) -->
+        <aside class="hidden lg:block lg:col-span-3 painel p-4 space-y-4 lg:sticky lg:top-24">
           <div class="flex items-center justify-between px-1">
             <span class="text-sm font-semibold text-puc-tinta">Slides</span>
             <span id="contador-decisoes" class="text-sm text-puc-apoio"></span>
           </div>
-          <div id="lista-slides-nav" class="space-y-1 max-h-[68vh] overflow-y-auto pr-1"></div>
+          <div id="lista-slides-nav" class="space-y-1 max-h-[60vh] overflow-y-auto pr-1"></div>
+          <div class="pt-3 border-t border-zinc-200">
+            <button id="btn-adicionar-slide" type="button" class="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta transition">
+              <i data-lucide="plus"></i>
+              Adicionar slide
+            </button>
+          </div>
         </aside>
 
         <!-- Painel único do slide aberto (máximo 1 nível de card) -->
@@ -325,32 +397,35 @@
               <div id="painel-original-conteudo" class="space-y-3 text-sm prose-limit"></div>
             </div>
 
-            <!-- Coluna 2: Proposta editável + Controles de Fonte + Pré-visualização ao vivo -->
-            <div class="space-y-4 xl:border-l xl:border-zinc-200 xl:pl-8">
-              <div class="flex items-baseline justify-between">
-                <h4 class="text-base font-bold text-puc-vinho">Proposta atualizada</h4>
+            <!-- Coluna 2: Proposta editável (Item 6: espaçamento consistente 8/16/24px + Item 9: fonte recomendada) -->
+            <div class="space-y-6 xl:border-l xl:border-zinc-200 xl:pl-8">
+              <div class="flex items-baseline justify-between gap-4">
+                <h4 class="text-base font-bold text-puc-vinho">Proposta atualizada (editável)</h4>
                 <span id="slide-decisao-texto" class="text-sm font-medium text-puc-apoio"></span>
               </div>
 
-              <div class="space-y-3">
+              <div class="space-y-6">
                 <div>
-                  <label class="block text-sm font-semibold text-puc-tinta mb-1" for="edit-sugerido-titulo">Título</label>
-                  <input id="edit-sugerido-titulo" type="text" class="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho">
+                  <label class="block text-sm font-semibold text-puc-tinta mb-2" for="edit-sugerido-titulo">Título</label>
+                  <input id="edit-sugerido-titulo" type="text" class="w-full rounded-lg border border-zinc-300 px-4 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho">
                 </div>
                 <div>
-                  <label class="block text-sm font-semibold text-puc-tinta mb-1" for="edit-sugerido-topicos">Tópicos (um por linha)</label>
-                  <textarea id="edit-sugerido-topicos" rows="5" class="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho"></textarea>
+                  <label class="block text-sm font-semibold text-puc-tinta mb-2" for="edit-sugerido-topicos">Tópicos (um por linha)</label>
+                  <textarea id="edit-sugerido-topicos" rows="6" class="w-full min-h-[152px] rounded-lg border border-zinc-300 px-4 py-3 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho"></textarea>
                 </div>
                 <div>
-                  <label class="block text-sm font-semibold text-puc-tinta mb-1" for="edit-sugerido-notas">Notas do apresentador</label>
-                  <textarea id="edit-sugerido-notas" rows="2" class="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-puc-tinta focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho"></textarea>
+                  <label class="block text-sm font-semibold text-puc-tinta mb-2" for="edit-sugerido-notas">Notas do apresentador</label>
+                  <textarea id="edit-sugerido-notas" rows="3" class="w-full min-h-[88px] rounded-lg border border-zinc-300 px-4 py-3 text-sm text-puc-tinta leading-relaxed focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho"></textarea>
                 </div>
               </div>
 
-              <!-- Item 2.3: Controles de tamanho da fonte com recomendação -->
-              <div class="pt-4 border-t border-zinc-200 space-y-3">
+              <!-- Item 2.3 & Item 9: Controles de tamanho da fonte com recomendação aplicada automaticamente -->
+              <div class="pt-6 border-t border-zinc-200 space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <span class="text-sm font-semibold text-puc-tinta">Tamanho da fonte no slide</span>
+                  <div>
+                    <span class="text-sm font-semibold text-puc-tinta block">Tamanho da fonte no slide</span>
+                    <span id="info-fonte-recomendada" class="text-sm text-puc-apoio"></span>
+                  </div>
                   <button id="btn-fonte-recomendada" type="button" class="text-sm font-semibold text-puc-vinho hover:underline">
                     Usar recomendado
                   </button>
@@ -498,11 +573,11 @@
           <div class="pt-6 border-t border-zinc-200 space-y-4">
             <h3 class="font-editorial text-xl font-bold text-puc-tinta">Visual da apresentação</h3>
 
-            <label class="flex items-start gap-3 p-4 rounded-xl border border-zinc-300 hover:border-puc-vinho cursor-pointer bg-puc-papel transition">
+            <label id="label-preservar-design" class="flex items-start gap-3 p-4 rounded-xl border border-zinc-300 hover:border-puc-vinho cursor-pointer bg-puc-papel transition">
               <input id="chk-preservar-design" type="checkbox" class="mt-1 h-4 w-4 accent-puc-vinho rounded">
               <div>
                 <span class="font-semibold text-sm text-puc-tinta block">Manter o design original dos slides — alterar apenas o conteúdo</span>
-                <span class="text-sm text-puc-apoio block mt-0.5">
+                <span id="desc-preservar-design" class="text-sm text-puc-apoio block mt-0.5">
                   Em PPTX, preserva o template original evitando sobrepor imagens. Em PDF, converte em PPTX editável preservando fundo/logos e ajustando o contraste real do texto.
                 </span>
               </div>
@@ -559,6 +634,23 @@
     </section>
   </main>
 
+  <!-- Rodapé discreto em todas as páginas (Item 10) -->
+  <footer class="mt-12 border-t border-zinc-200 bg-white">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-sm text-puc-apoio">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="font-editorial font-bold text-puc-tinta">AtualizaAula</span>
+        <span>·</span>
+        <span>PUCPR · Curadoria de Materiais Didáticos</span>
+        <span>·</span>
+        <span>2026</span>
+      </div>
+      <div class="flex items-center gap-6">
+        <a href="mailto:suporte.curadoria@pucpr.edu.br" class="hover:text-puc-vinho transition">Ajuda e contato</a>
+        <button id="btn-footer-status" type="button" class="hover:text-puc-vinho transition font-medium">Status do sistema</button>
+      </div>
+    </div>
+  </footer>
+
   <!-- Overlay Bloqueante com Progresso Real e ETA Recalculado (Item 2.1) -->
   <div id="overlay-analise" class="hidden fixed inset-0 z-50 bg-zinc-950/65 backdrop-blur-md flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-md w-full p-6 space-y-5">
@@ -567,7 +659,7 @@
           <i data-lucide="loader-2" class="animate-spin"></i>
         </div>
         <div class="min-w-0">
-          <h3 class="font-editorial font-bold text-puc-tinta text-xl leading-tight">Analisando materiais</h3>
+          <h3 id="overlay-titulo" class="font-editorial font-bold text-puc-tinta text-xl leading-tight">Analisando materiais</h3>
           <p id="analise-etapa-atual" class="text-sm text-puc-tinta font-medium mt-0.5 truncate">Preparando arquivos…</p>
         </div>
       </div>
@@ -712,6 +804,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=7"></script>
+  <script src="./app.js?v=9"></script>
 </body>
 </html>

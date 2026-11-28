@@ -215,6 +215,7 @@ async def analisar(
     decks: list[UploadFile] = File(...),
     plano_arquivo: UploadFile | None = File(default=None),
     plano_texto: str | None = Form(default=None),
+    escopo_analise: str = Form(default="aula_unica"),
 ):
     """Recebe Plano de Ensino (opcional) + 1 ou mais decks (PPTX/PDF) e executa curadoria completa."""
     if not decks:
@@ -256,6 +257,7 @@ async def analisar(
             decks_entrada=decks_entrada,
             plano_ensino=plano_str,
             sessao_id=sessao_id,
+            escopo_analise=escopo_analise,
         )
         # Preenche URL pública das imagens extraídas para exibição e exportação
         for deck in resp.decks:
@@ -668,11 +670,181 @@ async def estimar_analise(
     }
 
 
+def formatar_faixa_eta(segundos: float) -> str:
+    """Formata segundos em faixas arredondadas e calmas (Item 3)."""
+    s = max(0, round(segundos))
+    if s < 45:
+        return "menos de 1 min"
+    if s < 90:
+        return "cerca de 1 min"
+    minutos = max(2, round(s / 60.0))
+    return f"cerca de {minutos} min"
+
+
+def atualizar_eta_suavizado(job: dict, agora: float) -> tuple[bool, int, str, bool]:
+    """Calcula ETA com EMA por slide, histerese (+20%) e atualização a cada 3s.
+
+    Retorna (calculando_eta, eta_restante_s, eta_texto, ultrapassou).
+    """
+    decorrido = max(0.0, agora - job["inicio"])
+    feitos = int(job["slides_processados"])
+    total = max(1, int(job["total_slides"]))
+
+    if job["status"] == "concluido":
+        return False, 0, "Concluído", False
+
+    # Enquanto ainda não há dados suficientes de ritmo real
+    if feitos == 0:
+        if decorrido > job["estimativa_inicial"] * 1.25:
+            return False, 0, "Está demorando mais que o previsto…", True
+        return True, 0, "Calculando tempo estimado…", False
+
+    # Ritmo médio suavizado (EMA) + custo separado da etapa final de cobertura do plano
+    ritmo_medido = decorrido / max(1, feitos)
+    ema_prev = job.get("ema_seg_slide")
+    ema = ritmo_medido if ema_prev is None else (0.35 * ritmo_medido + 0.65 * ema_prev)
+    job["ema_seg_slide"] = ema
+
+    restantes = max(0, total - feitos)
+    custo_cobertura = 6.0 if (job.get("tem_plano") and not job.get("em_cobertura")) else 0.0
+    novo_eta = (restantes * ema) + custo_cobertura
+
+    eta_exibido = job.get("eta_exibido")
+    ultimo_tick = job.get("ultimo_tick_eta", 0.0)
+
+    if eta_exibido is None:
+        eta_exibido = novo_eta
+        job["eta_exibido"] = eta_exibido
+        job["ultimo_tick_eta"] = agora
+    elif (agora - ultimo_tick) >= 3.0:
+        # Só pode diminuir/manter; só sobe gradualmente se passar +20% do valor exibido
+        if novo_eta <= eta_exibido:
+            eta_exibido = novo_eta
+        elif novo_eta > eta_exibido * 1.20:
+            eta_exibido = min(novo_eta, eta_exibido * 1.15)
+        job["eta_exibido"] = eta_exibido
+        job["ultimo_tick_eta"] = agora
+
+    ultrapassou = decorrido > (job["estimativa_inicial"] * 1.35) and restantes == 0
+    if ultrapassou:
+        return False, 0, "Está demorando mais que o previsto…", True
+    return False, round(eta_exibido), formatar_faixa_eta(eta_exibido), False
+
+
+@app.post("/api/gerar-apresentacao", response_model=AnaliseResponse)
+async def gerar_apresentacao_nova(
+    tema_aula: str = Form(...),
+    plano_texto: str | None = Form(default=None),
+    plano_arquivo: UploadFile | None = File(default=None),
+    nome_materia: str = Form(default=""),
+):
+    """Item 5: Gera um deck novo completo a partir de uma aula/tema do Plano de Ensino."""
+    if not tema_aula.strip():
+        raise HTTPException(400, "Informe a aula ou tema do Plano de Ensino.")
+    plano_str = ""
+    if plano_arquivo and plano_arquivo.filename:
+        tmp = SAIDA_DIR / "sessoes" / f"plano_novo_{uuid.uuid4().hex[:6]}_{Path(plano_arquivo.filename).name}"
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(await plano_arquivo.read())
+        plano_str = extrator.extrair_plano_ensino(caminho=tmp, texto_colado=plano_texto)
+    else:
+        plano_str = extrator.extrair_plano_ensino(texto_colado=plano_texto or "")
+
+    if not plano_str.strip():
+        raise HTTPException(400, "Envie ou selecione um Plano de Ensino antes de criar a apresentação nova.")
+
+    try:
+        return analisador.gerar_apresentacao_do_plano(
+            tema_aula=tema_aula.strip(),
+            plano_ensino=plano_str,
+            nome_materia=nome_materia.strip(),
+        )
+    except Exception as exc:
+        raise HTTPException(500, f"Falha ao gerar apresentação: {exc}") from exc
+
+
+@app.post("/api/gerar-apresentacao/iniciar")
+async def iniciar_geracao_apresentacao_job(
+    tema_aula: str = Form(...),
+    plano_texto: str | None = Form(default=None),
+    plano_arquivo: UploadFile | None = File(default=None),
+    nome_materia: str = Form(default=""),
+):
+    """Item 4: Inicia geração de apresentação nova em background reaproveitando /api/analisar/status/{job_id}."""
+    if not tema_aula.strip():
+        raise HTTPException(400, "Informe a aula ou tema do Plano de Ensino.")
+
+    job_id = uuid.uuid4().hex[:10]
+    sessao_id = str(uuid.uuid4())[:8]
+    plano_path: Path | None = None
+    if plano_arquivo and plano_arquivo.filename:
+        plano_path = SAIDA_DIR / "sessoes" / f"plano_novo_{job_id}_{Path(plano_arquivo.filename).name}"
+        plano_path.parent.mkdir(parents=True, exist_ok=True)
+        plano_path.write_bytes(await plano_arquivo.read())
+
+    if not plano_path and not (plano_texto and plano_texto.strip()):
+        raise HTTPException(400, "Envie ou selecione um Plano de Ensino antes de criar a apresentação nova.")
+
+    with _JOBS_LOCK:
+        _JOBS_ANALISE[job_id] = {
+            "status": "rodando",
+            "etapa": "Lendo Plano de Ensino",
+            "slides_processados": 0,
+            "total_slides": 10,
+            "inicio": time.time(),
+            "estimativa_inicial": 22.0,
+            "tem_plano": True,
+            "em_cobertura": True,
+            "ema_seg_slide": None,
+            "eta_exibido": None,
+            "ultimo_tick_eta": 0.0,
+            "resultado": None,
+            "erro": None,
+        }
+
+    def _executar():
+        try:
+            plano_str = (
+                extrator.extrair_plano_ensino(caminho=plano_path, texto_colado=plano_texto)
+                if plano_path
+                else extrator.extrair_plano_ensino(texto_colado=plano_texto or "")
+            )
+
+            def _on_progress(etapa: str, feitos: int, total: int) -> None:
+                with _JOBS_LOCK:
+                    _JOBS_ANALISE[job_id]["etapa"] = etapa
+                    _JOBS_ANALISE[job_id]["slides_processados"] = feitos
+                    _JOBS_ANALISE[job_id]["total_slides"] = max(1, total)
+
+            resp = analisador.gerar_apresentacao_do_plano(
+                tema_aula=tema_aula.strip(),
+                plano_ensino=plano_str,
+                nome_materia=nome_materia.strip(),
+                sessao_id=sessao_id,
+                on_progress=_on_progress,
+            )
+
+            with _JOBS_LOCK:
+                _JOBS_ANALISE[job_id]["status"] = "concluido"
+                _JOBS_ANALISE[job_id]["etapa"] = "Apresentação gerada com sucesso"
+                _JOBS_ANALISE[job_id]["slides_processados"] = len(resp.decks[0].slides)
+                _JOBS_ANALISE[job_id]["total_slides"] = max(1, len(resp.decks[0].slides))
+                _JOBS_ANALISE[job_id]["resultado"] = resp.model_dump()
+        except Exception as exc:
+            with _JOBS_LOCK:
+                _JOBS_ANALISE[job_id]["status"] = "erro"
+                _JOBS_ANALISE[job_id]["erro"] = str(exc)
+
+    threading.Thread(target=_executar, daemon=True).start()
+    return {"job_id": job_id, "total_slides": 10, "estimativa_segundos": 22}
+
+
 @app.post("/api/analisar/iniciar")
 async def iniciar_analise_job(
     decks: list[UploadFile] = File(...),
     plano_arquivo: UploadFile | None = File(default=None),
     plano_texto: str | None = Form(default=None),
+    escopo_analise: str = Form(default="aula_unica"),
 ):
     """Inicia análise em background com progresso real por etapa/slide e ETA recalculado ao vivo."""
     if not decks:
@@ -727,6 +899,11 @@ async def iniciar_analise_job(
             "total_slides": total_slides_est,
             "inicio": time.time(),
             "estimativa_inicial": estimativa_inicial,
+            "tem_plano": tem_plano,
+            "em_cobertura": False,
+            "ema_seg_slide": None,
+            "eta_exibido": None,
+            "ultimo_tick_eta": 0.0,
             "resultado": None,
             "erro": None,
         }
@@ -761,6 +938,7 @@ async def iniciar_analise_job(
                 decks_entrada=decks_entrada,
                 plano_ensino=plano_str,
                 sessao_id=sessao_id,
+                escopo_analise=escopo_analise,
                 on_progress=_on_progress,
             )
 
@@ -795,32 +973,25 @@ async def iniciar_analise_job(
 
 @app.get("/api/analisar/status/{job_id}")
 def status_analise_job(job_id: str):
-    """Retorna progresso real e ETA recalculado pelo ritmo medido."""
+    """Retorna progresso real e ETA suavizado (EMA + histerese + faixas arredondadas)."""
+    agora = time.time()
     with _JOBS_LOCK:
         job = _JOBS_ANALISE.get(job_id)
         if not job:
             raise HTTPException(404, "Job de análise não encontrado.")
+        calculando_eta, eta_restante, eta_texto, ultrapassou = atualizar_eta_suavizado(job, agora)
         snap = dict(job)
 
-    decorrido = max(0.0, time.time() - snap["inicio"])
+    decorrido = max(0.0, agora - snap["inicio"])
     feitos = snap["slides_processados"]
     total = max(1, snap["total_slides"])
 
     if snap["status"] == "concluido":
         progresso_pct = 100
-        eta_restante = 0
-        ultrapassou = False
+    elif feitos > 0:
+        progresso_pct = min(96, max(15, round((feitos / total) * 90)))
     else:
-        if feitos > 0:
-            ritmo_por_slide = decorrido / feitos
-            restantes = max(0, total - feitos)
-            eta_restante = round(restantes * ritmo_por_slide)
-            progresso_pct = min(96, max(12, round((feitos / total) * 90)))
-            ultrapassou = decorrido > (snap["estimativa_inicial"] * 1.15) and eta_restante == 0
-        else:
-            eta_restante = max(0, round(snap["estimativa_inicial"] - decorrido))
-            progresso_pct = min(35, max(8, round((decorrido / max(1, snap["estimativa_inicial"])) * 35)))
-            ultrapassou = decorrido > snap["estimativa_inicial"]
+        progresso_pct = min(25, max(8, round((decorrido / max(1, snap["estimativa_inicial"])) * 25)))
 
     return {
         "job_id": job_id,
@@ -830,7 +1001,9 @@ def status_analise_job(job_id: str):
         "total_slides": total,
         "progresso_pct": progresso_pct,
         "tempo_decorrido": round(decorrido, 1),
+        "calculando_eta": calculando_eta,
         "eta_restante": eta_restante,
+        "eta_texto": eta_texto,
         "ultrapassou_estimativa": ultrapassou,
         "resultado": snap["resultado"],
         "erro": snap["erro"],
