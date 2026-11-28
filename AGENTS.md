@@ -8,10 +8,10 @@ Instruções para o agente (Antigravity) que trabalha neste repositório. Leia e
 
 ## Nosso produto (a equipe preenche)
 Combinados de experiência que valem para toda tarefa. O escopo e as fatias ficam no `PROJETO.md`; aqui fica **como** o produto deve ser. Se um pedido for contra um destes combinados, avise antes de implementar.
-- **Para quem é:** Professores universitários da PUCPR no momento de preparar ou revisar o material de aula para um novo semestre.
-- **Como falar com quem usa:** Tom respeitoso, claro, direto e pedagógico (em português do Brasil), sempre fundamentando sugestões com fontes ou itens do Plano de Ensino — o professor é quem decide.
-- **Como a tela deve ser:** Fluxo limpo em etapas (Enviar → Revisar lado a lado → Baixar PPTX), com alertas visuais objetivos por slide (desatualizado, acessibilidade, novo slide) e ações rápidas (aprovar individualmente ou em lote).
-- **O que o app nunca faz:** Nunca aplica alterações sem aprovação do professor, nunca inventa fontes ou URLs inexistentes (quando não houver fonte externa verificada, sinaliza claramente como sugestão baseada no Plano de Ensino ou recomendação pedagógica) e nunca gera imagens com IA sem clique explícito do professor.
+- **Para quem é:** Professores universitários da PUCPR no momento de fazer a curadoria e atualizar seus materiais de aula com base no Plano de Ensino vigente.
+- **Como falar com quem usa:** Tom respeitoso, claro, direto e pedagógico (em português do Brasil), sempre apresentando de forma auditável o que muda (De → Para), o motivo e referências reais verificadas — o professor é quem decide.
+- **Como a tela deve ser:** Fluxo limpo em etapas (Enviar → Curadoria & Revisão lado a lado → Baixar PPTX e Relatório), com Matriz de Cobertura do Plano de Ensino, alertas visuais objetivos por slide e ações rápidas (aprovar por slide ou em lote).
+- **O que o app nunca faz:** Nunca aplica alterações sem aprovação do professor, **nunca inventa dados, estatísticas, fontes ou URLs** (toda URL web passa por grounding real + whitelist em Python; sem fonte verificada, sinaliza explicitamente `verificacao_manual` ou citação literal do Plano de Ensino) e nunca gera imagens com IA sem clique explícito do professor.
 
 > Daqui para baixo ficam as regras técnicas do modelo. Já estão prontas, e a equipe não precisa editar.
 

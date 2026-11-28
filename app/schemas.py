@@ -1,4 +1,4 @@
-"""Contrato compartilhado de dados (Pydantic) entre Backend Core, Export/API e Frontend.
+"""Contrato compartilhado de dados (Pydantic v2) — AtualizaAula (Curadoria + Atualização).
 
 Qualquer alteração neste arquivo deve ser combinada entre as 3 frentes
 (Arthur, André e Lucas) para manter compatibilidade sem conflitos.
@@ -14,7 +14,18 @@ from pydantic import BaseModel, Field
 class Fonte(BaseModel):
     titulo: str
     url: str | None = None
-    tipo: Literal["web_verificada", "plano_ensino", "pedagogica"]
+    tipo: Literal["web_verificada", "plano_ensino", "verificacao_manual"]
+    trecho_evidencia: str | None = None
+
+
+class AlteracaoSugerida(BaseModel):
+    id: str
+    categoria: Literal["desatualizado", "alinhamento_plano", "acessibilidade", "clareza"]
+    o_que_muda: str  # "De": trecho exato do slide original
+    para_o_que_muda: str  # "Para": novo conteúdo sugerido
+    motivo: str  # Justificativa objetiva da mudança
+    referencias: list[Fonte] = Field(default_factory=list)
+    verificada: bool = True  # False quando não há fonte externa real (abstenção honesta)
 
 
 class AlertaAcessibilidade(BaseModel):
@@ -52,6 +63,7 @@ class SlideAnalise(BaseModel):
     original: SlideConteudo | None = None
     sugerido: SlideConteudo
     justificativa: str
+    alteracoes: list[AlteracaoSugerida] = Field(default_factory=list)
     alertas_acessibilidade: list[AlertaAcessibilidade] = Field(default_factory=list)
     fontes: list[Fonte] = Field(default_factory=list)
     ilustracao_url: str | None = None
@@ -67,9 +79,29 @@ class DeckAnalise(BaseModel):
     slides: list[SlideAnalise]
 
 
+class ItemCoberturaPlano(BaseModel):
+    id: str
+    unidade: str
+    topico: str
+    status: Literal["coberto", "parcial", "ausente"]
+    slides_relacionados: list[str] = Field(default_factory=list)  # Ex.: ["deck-1:s2"]
+    observacao: str
+    slide_sugerido_id: str | None = None
+
+
+class CoberturaPlano(BaseModel):
+    percentual_cobertura: int = Field(ge=0, le=100)
+    total_itens: int
+    cobertos: int
+    parciais: int
+    ausentes: int
+    itens: list[ItemCoberturaPlano] = Field(default_factory=list)
+
+
 class AnaliseResponse(BaseModel):
     sessao_id: str
     tem_plano_ensino: bool
+    cobertura_plano: CoberturaPlano | None = None
     decks: list[DeckAnalise]
 
 
@@ -79,6 +111,7 @@ class SlideExportacao(BaseModel):
     titulo: str
     topicos: list[str] = Field(default_factory=list)
     notas: str = ""
+    alteracoes: list[AlteracaoSugerida] = Field(default_factory=list)
     fontes: list[Fonte] = Field(default_factory=list)
     ilustracao_url: str | None = None
     ilustracao_alt: str | None = None
@@ -93,6 +126,16 @@ class ExportarRequest(BaseModel):
     deck_id: str
     nome_arquivo: str
     tema: TemaNome = "pucpr"
+    slides: list[SlideExportacao]
+
+
+class RelatorioRequest(BaseModel):
+    sessao_id: str
+    deck_id: str
+    nome_arquivo: str
+    formato: Literal["html", "markdown"] = "html"
+    score_acessibilidade_antes: int = Field(ge=0, le=100)
+    cobertura_plano: CoberturaPlano | None = None
     slides: list[SlideExportacao]
 
 
