@@ -8,10 +8,10 @@ Instruções para o agente (Antigravity) que trabalha neste repositório. Leia e
 
 ## Nosso produto (a equipe preenche)
 Combinados de experiência que valem para toda tarefa. O escopo e as fatias ficam no `PROJETO.md`; aqui fica **como** o produto deve ser. Se um pedido for contra um destes combinados, avise antes de implementar.
-- **Para quem é:** (quem usa e em que momento)
-- **Como falar com quem usa:** (tom, linguagem, nível de detalhe)
-- **Como a tela deve ser:** (ex.: uma ação por vez, funciona no celular)
-- **O que o app nunca faz:** (ex.: inventar informação que não está na fonte)
+- **Para quem é:** Professores universitários da PUCPR no momento de preparar ou revisar o material de aula para um novo semestre.
+- **Como falar com quem usa:** Tom respeitoso, claro, direto e pedagógico (em português do Brasil), sempre fundamentando sugestões com fontes ou itens do Plano de Ensino — o professor é quem decide.
+- **Como a tela deve ser:** Fluxo limpo em etapas (Enviar → Revisar lado a lado → Baixar PPTX), com alertas visuais objetivos por slide (desatualizado, acessibilidade, novo slide) e ações rápidas (aprovar individualmente ou em lote).
+- **O que o app nunca faz:** Nunca aplica alterações sem aprovação do professor, nunca inventa fontes ou URLs inexistentes (quando não houver fonte externa verificada, sinaliza claramente como sugestão baseada no Plano de Ensino ou recomendação pedagógica) e nunca gera imagens com IA sem clique explícito do professor.
 
 > Daqui para baixo ficam as regras técnicas do modelo. Já estão prontas, e a equipe não precisa editar.
 

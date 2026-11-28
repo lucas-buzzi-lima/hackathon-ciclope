@@ -1,0 +1,250 @@
+{
+  "sessao_id": "demo-pucpr-2026",
+  "tem_plano_ensino": true,
+  "decks": [
+    {
+      "deck_id": "deck-1",
+      "nome_arquivo": "Aula04_Seguranca_e_Privacidade_2021.pptx",
+      "resumo_geral": "O material possui boa base conceitual, mas apresenta referências defasadas (OWASP Top 10 de 2017, Python 3.8 e status antigo da LGPD/ANPD), problemas recorrentes de legibilidade (fonte 11pt e excesso de texto) e não aborda o tópico de Governança de IA previsto na Unidade 3 do Plano de Ensino.",
+      "lacunas_plano": [
+        "Unidade 3 — Governança de IA, riscos de privacidade em LLMs e regulação atual (PL 2338 / EU AI Act)"
+      ],
+      "score_acessibilidade_antes": 52,
+      "slides": [
+        {
+          "id": "s1",
+          "numero": 1,
+          "eh_novo": false,
+          "status_analise": "acessibilidade",
+          "original": {
+            "titulo": "Segurança da Informação e Privacidade de Dados",
+            "topicos": [
+              "Disciplina: Engenharia de Software — PUCPR",
+              "Aula 04 — Semestre 2021/1",
+              "Objetivos: entender riscos web, privacidade e boas práticas de desenvolvimento seguro."
+            ],
+            "notas": "",
+            "imagens": []
+          },
+          "sugerido": {
+            "titulo": "Segurança da Informação e Privacidade de Dados",
+            "topicos": [
+              "Engenharia de Software · PUCPR",
+              "Aula 04 — Atualizada para o Plano de Ensino vigente",
+              "Foco: segurança em aplicações modernas, LGPD e governança de dados"
+            ],
+            "notas": "Slide de abertura atualizado para o semestre vigente, mantendo texto conciso e contraste adequado.",
+            "imagens": []
+          },
+          "justificativa": "O slide de abertura ainda exibe o semestre 2021/1 e usa texto de baixo contraste no subtítulo. Atualizamos a referência temporal e simplificamos os tópicos.",
+          "alertas_acessibilidade": [
+            {
+              "tipo": "contraste",
+              "severidade": "alta",
+              "mensagem": "Subtítulo em cinza claro (#A8A8A8) sobre fundo branco tem razão de contraste 2.4:1 (mínimo WCAG AA: 4.5:1)."
+            }
+          ],
+          "fontes": [
+            {
+              "titulo": "Plano de Ensino — Ementa e Identificação da Disciplina",
+              "url": null,
+              "tipo": "plano_ensino"
+            }
+          ],
+          "ilustracao_url": null,
+          "ilustracao_alt": null
+        },
+        {
+          "id": "s2",
+          "numero": 2,
+          "eh_novo": false,
+          "status_analise": "ambos",
+          "original": {
+            "titulo": "Principais Riscos em Aplicações Web (OWASP 2017)",
+            "topicos": [
+              "A1: Injection — falhas de SQL, NoSQL e OS command injection continuam no topo da lista da OWASP 2017.",
+              "A2: Broken Authentication — gerenciamento inadequado de sessão e credenciais expostas.",
+              "A3: Sensitive Data Exposure — falta de criptografia em trânsito e em repouso.",
+              "A4: XML External Entities (XXE) — parsers XML mal configurados permitindo leitura de arquivos internos.",
+              "A5: Broken Access Control — usuários acessando recursos fora de suas permissões.",
+              "A6: Security Misconfiguration, A7: XSS, A8: Insecure Deserialization, A9: Using Components with Known Vulnerabilities, A10: Insufficient Logging."
+            ],
+            "notas": "Mostrar o PDF da OWASP 2017 em sala.",
+            "imagens": [
+              {
+                "id": "img-s2-1",
+                "alt": "",
+                "caminho": null,
+                "url": null
+              }
+            ]
+          },
+          "sugerido": {
+            "titulo": "Principais Riscos Web — OWASP Top 10 (Atualizado)",
+            "topicos": [
+              "A01: Broken Access Control assumiu o 1º lugar (era 5º em 2017).",
+              "A02: Cryptographic Failures substituiu 'Sensitive Data Exposure'.",
+              "A03: Injection agora engloba XSS na mesma categoria.",
+              "Novas categorias críticas: Insecure Design (A04) e SSRF (A10)."
+            ],
+            "notas": "Destacar a evolução entre OWASP 2017 e a versão mais recente, reforçando A01 (Broken Access Control) e A04 (Insecure Design), conforme bibliografia do Plano de Ensino.",
+            "imagens": [
+              {
+                "id": "img-s2-1",
+                "alt": "Comparativo da evolução das categorias do OWASP Top 10 entre 2017 e a versão atual",
+                "caminho": null,
+                "url": null
+              }
+            ]
+          },
+          "justificativa": "O slide cita a edição de 2017 do OWASP Top 10, que foi substituída (com Broken Access Control subindo para A01 e novas categorias como Insecure Design). Além disso, concentra 98 palavras com fonte 11pt e imagem sem texto alternativo.",
+          "alertas_acessibilidade": [
+            {
+              "tipo": "fonte_pequena",
+              "severidade": "alta",
+              "mensagem": "Menor fonte detectada: 11pt (recomendado mínimo 18pt para leitura em sala de aula)."
+            },
+            {
+              "tipo": "excesso_texto",
+              "severidade": "media",
+              "mensagem": "Slide com 98 palavras em 6 tópicos longos (recomendado até 80 palavras)."
+            },
+            {
+              "tipo": "sem_alt_text",
+              "severidade": "alta",
+              "mensagem": "1 imagem sem texto alternativo (alt-text) para leitores de tela."
+            }
+          ],
+          "fontes": [
+            {
+              "titulo": "OWASP Top Ten — Projeto Oficial",
+              "url": "https://owasp.org/www-project-top-ten/",
+              "tipo": "web_verificada"
+            },
+            {
+              "titulo": "Plano de Ensino — Unidade 2: Segurança em Aplicações Web",
+              "url": null,
+              "tipo": "plano_ensino"
+            }
+          ],
+          "ilustracao_url": null,
+          "ilustracao_alt": null
+        },
+        {
+          "id": "s3",
+          "numero": 3,
+          "eh_novo": false,
+          "status_analise": "desatualizado",
+          "original": {
+            "titulo": "LGPD no Brasil: Status Atual",
+            "topicos": [
+              "A LGPD entrou em vigor recentemente e as sanções administrativas ainda não estão sendo aplicadas.",
+              "A ANPD está em fase inicial de estruturação vinculada à Presidência da República.",
+              "Empresas ainda aguardam regulamentação de dosimetria das multas."
+            ],
+            "notas": "",
+            "imagens": []
+          },
+          "sugerido": {
+            "titulo": "LGPD no Brasil: Fiscalização e ANPD",
+            "topicos": [
+              "Sanções administrativas da LGPD estão plenamente vigentes (até 2% do faturamento, limite de R$ 50 mi).",
+              "ANPD atua como autarquia de natureza especial, com regulamento de dosimetria já publicado (Resolução CD/ANPD nº 4/2023).",
+              "Obrigação de comunicação de incidentes de segurança em prazos definidos pela ANPD."
+            ],
+            "notas": "Reforçar o papel do Encarregado (DPO) e o relatório de impacto (RIPD) no ciclo de desenvolvimento de software.",
+            "imagens": []
+          },
+          "justificativa": "O texto original descreve o cenário de 2020/2021. Atualmente as sanções da LGPD estão em vigor, a ANPD é autarquia especial e a norma de dosimetria já foi regulamentada.",
+          "alertas_acessibilidade": [],
+          "fontes": [
+            {
+              "titulo": "Autoridade Nacional de Proteção de Dados (ANPD) — Legislação e Normativos",
+              "url": "https://www.gov.br/anpd/pt-br",
+              "tipo": "web_verificada"
+            },
+            {
+              "titulo": "Lei nº 13.709/2018 (LGPD) — Planalto",
+              "url": "https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm",
+              "tipo": "web_verificada"
+            }
+          ],
+          "ilustracao_url": null,
+          "ilustracao_alt": null
+        },
+        {
+          "id": "s4",
+          "numero": 4,
+          "eh_novo": false,
+          "status_analise": "ok",
+          "original": {
+            "titulo": "Princípios de Privacy by Design",
+            "topicos": [
+              "Proativo, não reativo: prevenir incidentes antes que ocorram.",
+              "Privacidade como configuração padrão (opt-in).",
+              "Minimização de dados: coletar apenas o estritamente necessário.",
+              "Transparência e proteção de ponta a ponta no ciclo de vida."
+            ],
+            "notas": "Exemplo prático: revisar formulários de cadastro do projeto da turma.",
+            "imagens": []
+          },
+          "sugerido": {
+            "titulo": "Princípios de Privacy by Design",
+            "topicos": [
+              "Proativo, não reativo: prevenir incidentes antes que ocorram.",
+              "Privacidade como configuração padrão (opt-in).",
+              "Minimização de dados: coletar apenas o estritamente necessário.",
+              "Transparência e proteção de ponta a ponta no ciclo de vida."
+            ],
+            "notas": "Exemplo prático: revisar formulários de cadastro do projeto da turma.",
+            "imagens": []
+          },
+          "justificativa": "Conteúdo atual, alinhado à Unidade 2 do Plano de Ensino e sem alertas de acessibilidade.",
+          "alertas_acessibilidade": [],
+          "fontes": [
+            {
+              "titulo": "Recomendação pedagógica — conteúdo validado sem necessidade de alteração",
+              "url": null,
+              "tipo": "pedagogica"
+            }
+          ],
+          "ilustracao_url": null,
+          "ilustracao_alt": null
+        },
+        {
+          "id": "s5-novo",
+          "numero": 5,
+          "eh_novo": true,
+          "status_analise": "novo_slide",
+          "original": null,
+          "sugerido": {
+            "titulo": "Governança de IA e Privacidade em LLMs",
+            "topicos": [
+              "Riscos em IA generativa: vazamento de dados pessoais em prompts e prompt injection (OWASP LLM Top 10).",
+              "Boas práticas: anonimização antes do envio a modelos, controle de retenção e logs auditáveis.",
+              "Panorama regulatório: marcos de IA responsável (EU AI Act e discussões do marco legal brasileiro)."
+            ],
+            "notas": "Slide sugerido para cobrir a Unidade 3 do Plano de Ensino, ausente na apresentação original de 2021.",
+            "imagens": []
+          },
+          "justificativa": "Lacuna identificada no Plano de Ensino (Unidade 3): o plano exige discussão sobre privacidade em sistemas de IA generativa, mas o deck original não continha nenhum slide sobre o tema.",
+          "alertas_acessibilidade": [],
+          "fontes": [
+            {
+              "titulo": "Plano de Ensino — Unidade 3: Governança de IA e Proteção de Dados",
+              "url": null,
+              "tipo": "plano_ensino"
+            },
+            {
+              "titulo": "OWASP Top 10 for Large Language Model Applications",
+              "url": "https://owasp.org/www-project-top-10-for-large-language-model-applications/",
+              "tipo": "web_verificada"
+            }
+          ],
+          "ilustracao_url": null,
+          "ilustracao_alt": null
+        }
+      ]
+    }
+  ]
+}
