@@ -795,3 +795,83 @@ Responda EXCLUSIVAMENTE em JSON:
         verificada=verificada,
         texto_pronto_copiar=texto_copiar,
     )
+
+
+class _SlideDivididoIA(BaseModel):
+    titulo_1: str
+    topicos_1: list[str]
+    notas_1: str = ""
+    titulo_2: str
+    topicos_2: list[str]
+    notas_2: str = ""
+
+
+def _dividir_slide_deterministico(titulo: str, topicos: list[str], notas: str) -> tuple[SlideConteudo, SlideConteudo]:
+    titulo_limpo = (titulo or "Slide").strip()
+    itens = [t.strip() for t in topicos if t and t.strip()]
+
+    if len(itens) >= 2:
+        meio = max(1, (len(itens) + 1) // 2)
+        p1, p2 = itens[:meio], itens[meio:]
+    elif len(itens) == 1:
+        partes = [p.strip() for p in re.split(r"(?<=[.;!?])\s+", itens[0]) if p.strip()]
+        if len(partes) >= 2:
+            meio = (len(partes) + 1) // 2
+            p1, p2 = [" ".join(partes[:meio])], [" ".join(partes[meio:])]
+        else:
+            p1, p2 = [itens[0]], ["Continuação e discussão em sala"]
+    else:
+        p1, p2 = ["Conceito principal"], ["Aplicação e exemplos"]
+
+    return (
+        SlideConteudo(titulo=f"{titulo_limpo} (1/2)", topicos=p1, notas=notas),
+        SlideConteudo(titulo=f"{titulo_limpo} (2/2)", topicos=p2, notas=""),
+    )
+
+
+def dividir_slide_em_dois(req: DividirSlideRequest) -> DividirSlideResponse:
+    """Divide um slide muito denso em 2 slides equilibrados via Gemini (com fallback determinístico)."""
+    topicos_limpos = [t.strip() for t in req.topicos if t and t.strip()]
+    prompt = (
+        "Você é um designer instrucional da PUCPR. Divida o conteúdo abaixo em EXATAMENTE 2 slides "
+        "equilibrados e legíveis para projeção em sala de aula (máximo 4 tópicos curtos por slide).\n"
+        "REGRAS OBRIGATÓRIAS:\n"
+        "- NÃO invente dados, estatísticas, autores, datas ou URLs.\n"
+        "- Apenas reorganize e torne mais concisos os tópicos já fornecidos.\n"
+        "- Dê títulos claros indicando a sequência (ex.: '(1/2)' e '(2/2)' ou subtítulos fiéis).\n\n"
+        f"Título original: {req.titulo}\n"
+        f"Tópicos:\n- " + ("\n- ".join(topicos_limpos) if topicos_limpos else "(sem tópicos)") + "\n"
+        f"Notas do apresentador: {req.notas or '(nenhuma)'}"
+    )
+
+    try:
+        resp = ia.cliente().models.generate_content(
+            model=ia.MODELOS["texto"],
+            contents=prompt,
+            config=ia.config(
+                temperature=0.2,
+                response_mime_type="application/json",
+                response_schema=_SlideDivididoIA,
+                thinking_config=types.ThinkingConfig(thinking_level="LOW"),
+            ),
+        )
+        dados = _SlideDivididoIA.model_validate_json(ia.texto_da_resposta(resp))
+        if dados.topicos_1 and dados.topicos_2:
+            return DividirSlideResponse(
+                parte_1=SlideConteudo(
+                    titulo=dados.titulo_1.strip() or f"{req.titulo} (1/2)",
+                    topicos=[t.strip() for t in dados.topicos_1 if t.strip()],
+                    notas=dados.notas_1.strip(),
+                ),
+                parte_2=SlideConteudo(
+                    titulo=dados.titulo_2.strip() or f"{req.titulo} (2/2)",
+                    topicos=[t.strip() for t in dados.topicos_2 if t.strip()],
+                    notas=dados.notas_2.strip(),
+                ),
+                usou_ia=True,
+            )
+    except Exception:
+        pass
+
+    p1, p2 = _dividir_slide_deterministico(req.titulo, topicos_limpos, req.notas)
+    return DividirSlideResponse(parte_1=p1, parte_2=p2, usou_ia=False)

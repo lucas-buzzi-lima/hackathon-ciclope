@@ -145,6 +145,24 @@ class ExportarRequest(BaseModel):
     slides: list[SlideExportacao]
 
 
+class DeckExportacaoItem(BaseModel):
+    deck_id: str
+    nome_arquivo: str
+    slides: list[SlideExportacao]
+
+
+class ExportarMultiplosRequest(BaseModel):
+    sessao_id: str
+    modo: Literal["consolidado", "zip"] = "consolidado"
+    tema: TemaNome = "pucpr"
+    preservar_design: bool = False
+    nome_materia: str = ""
+    nome_professor: str = ""
+    turma_codigo: str = ""
+    incluir_slide_referencias: bool = True
+    decks: list[DeckExportacaoItem]
+
+
 class RelatorioRequest(BaseModel):
     sessao_id: str
     deck_id: str
@@ -204,3 +222,31 @@ class VerificarLayoutResponse(BaseModel):
     sugerir_dividir: bool = False
     aviso_fonte_pequena: bool = False
     mensagem: str
+
+
+class DividirSlideRequest(BaseModel):
+    titulo: str
+    topicos: list[str] = Field(default_factory=list)
+    notas: str = ""
+
+
+class DividirSlideResponse(BaseModel):
+    parte_1: SlideConteudo
+    parte_2: SlideConteudo
+    usou_ia: bool = False
+
+
+class LinkVerificado(BaseModel):
+    url: str
+    ok: bool
+    status_code: int | None = None
+    erro: str | None = None
+
+
+class VerificarLinksRequest(BaseModel):
+    urls: list[str] = Field(default_factory=list)
+    textos: list[str] = Field(default_factory=list)
+
+
+class VerificarLinksResponse(BaseModel):
+    resultados: list[LinkVerificado] = Field(default_factory=list)
