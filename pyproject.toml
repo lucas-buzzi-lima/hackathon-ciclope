@@ -1,0 +1,13 @@
+[project]
+name = "hackathon-app"
+version = "0.1.0"
+description = "Repositório inicial do Hackathon IA PUCPR 2026: Gemini com a sua conta (IAM) e etiqueta de consumo por participante"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.163.1",
+    "google-auth>=2.62.2",
+    "google-genai>=3.3.0",
+    "python-dotenv>=1.2.4",
+    "python-multipart>=0.0.34",
+    "uvicorn[standard]>=0.54.0",
+]

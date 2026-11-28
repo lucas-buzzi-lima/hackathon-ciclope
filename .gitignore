@@ -1,0 +1,29 @@
+# configuração local
+.env
+.env.*
+!.env.example
+
+# credenciais: nunca versionar
+*.json.key
+*credentials*.json
+service-account*.json
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# arquivos gerados
+saida/
+*.log
+.DS_Store
+
+# Node / outras linguagens (se a equipe trocar o backend)
+node_modules/
+dist/
+build/
+target/
+.next/
+
+# pacote para distribuir
+*.zip
