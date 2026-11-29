@@ -629,8 +629,77 @@ def solicitar_aquisicao_biblioteca(req: SolicitacaoAquisicaoRequest):
 
 @app.post("/api/slides/dividir", response_model=DividirSlideResponse)
 def dividir_slide(req: DividirSlideRequest):
-    """Divide um slide denso em 2 slides equilibrados (Gemini + fallback determinístico)."""
+    """Divide um slide denso em 2 slides equilibrados usando a mesma função de medição na caixa."""
+    from app.schemas import SlideConteudo
+    from app.verificador_layout import (
+        ALTURA_CORPO_IN,
+        LARGURA_CORPO_SEM_IMG_IN,
+        dividir_topicos_equilibrado,
+        formatar_titulo_parte,
+    )
+
+    itens = [t.strip() for t in req.topicos if t and t.strip()]
+    blocos, _ = dividir_topicos_equilibrado(itens, LARGURA_CORPO_SEM_IMG_IN, ALTURA_CORPO_IN, 24)
+    if len(blocos) >= 2:
+        p1_itens = blocos[0]
+        p2_itens = [it for b in blocos[1:] for it in b]
+        return DividirSlideResponse(
+            parte_1=SlideConteudo(
+                titulo=formatar_titulo_parte(req.titulo, 1, 2),
+                topicos=p1_itens,
+                notas=req.notas,
+            ),
+            parte_2=SlideConteudo(
+                titulo=formatar_titulo_parte(req.titulo, 2, 2),
+                topicos=p2_itens,
+                notas="",
+            ),
+            usou_ia=False,
+        )
     return analisador.dividir_slide_em_dois(req)
+
+
+class DividirLoteItemIn(BaseModel):
+    slide_id: str
+    titulo: str
+    topicos: list[str] = []
+    notas: str = ""
+    tem_imagem: bool = False
+
+
+class DividirLoteRequest(BaseModel):
+    slides: list[DividirLoteItemIn]
+
+
+@app.post("/api/slides/dividir-lote")
+def dividir_slides_em_lote(req: DividirLoteRequest):
+    """Divide em lote todos os slides que excedem a caixa recomendada usando dividir_topicos_equilibrado."""
+    from app.verificador_layout import (
+        ALTURA_CORPO_IN,
+        LARGURA_CORPO_COM_IMG_IN,
+        LARGURA_CORPO_SEM_IMG_IN,
+        dividir_topicos_equilibrado,
+        formatar_titulo_parte,
+    )
+
+    resultados: dict[str, list[dict]] = {}
+    divididos = 0
+    for item in req.slides:
+        itens = [t.strip() for t in item.topicos if t and t.strip()]
+        larg = LARGURA_CORPO_COM_IMG_IN if item.tem_imagem else LARGURA_CORPO_SEM_IMG_IN
+        blocos, _ = dividir_topicos_equilibrado(itens, larg, ALTURA_CORPO_IN, 24)
+        if len(blocos) >= 2:
+            divididos += 1
+            total_p = len(blocos)
+            resultados[item.slide_id] = [
+                {
+                    "titulo": formatar_titulo_parte(item.titulo, p_i, total_p),
+                    "topicos": bloco,
+                    "notas": item.notas if p_i == 1 else "",
+                }
+                for p_i, bloco in enumerate(blocos, start=1)
+            ]
+    return {"total_divididos": divididos, "resultados": resultados}
 
 
 @app.post("/api/links/verificar", response_model=VerificarLinksResponse)

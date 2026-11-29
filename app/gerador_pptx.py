@@ -133,9 +133,12 @@ def _adicionar_capa(
     div.line.fill.background()
 
     linhas_meta: list[str] = []
-    if nome_professor.strip():
-        linhas_meta.append(f"Prof. {nome_professor.strip()}")
-    if subtitulo.strip():
+    linha_rodape_capa = " · ".join(
+        p for p in [nome_materia.strip(), f"Prof. {nome_professor.strip()}" if nome_professor.strip() else ""] if p
+    )
+    if linha_rodape_capa:
+        linhas_meta.append(linha_rodape_capa)
+    elif subtitulo.strip():
         linhas_meta.append(subtitulo.strip())
 
     if linhas_meta:

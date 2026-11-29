@@ -831,6 +831,71 @@ Responda EXCLUSIVAMENTE em JSON:
     )
 
 
+_PROMPT_INSTRUCAO_RE = re.compile(
+    r"\b(?:crie|gere|fa[çc]a|monte|elabore|escreva|prepare|construa)\s+(?:uma?\s+)?(?:aula|apresenta[çc][ãa]o|deck|slides?)\b",
+    re.IGNORECASE,
+)
+
+
+def _parece_prompt_ou_invalido(candidato: str, prompt_usuario: str) -> bool:
+    """Retorna True se o título parece ser o prompt/instrução do usuário ou ultrapassa 80 chars."""
+    cand = (candidato or "").strip()
+    if not cand or len(cand) > 80:
+        return True
+    p_norm = re.sub(r"\s+", " ", (prompt_usuario or "").strip().lower())
+    c_norm = re.sub(r"\s+", " ", cand.lower())
+    if p_norm and (c_norm == p_norm or (len(p_norm) >= 24 and p_norm[:24] in c_norm)):
+        return True
+    if _PROMPT_INSTRUCAO_RE.search(cand):
+        return True
+    return False
+
+
+def extrair_titulo_tema_do_plano(
+    tema_aula: str,
+    plano_ensino: str,
+    *,
+    titulo_ia: str = "",
+    nome_materia: str = "",
+) -> str:
+    """Extrai um título limpo (<= 80 chars) do Plano de Ensino ou da IA, nunca usando o prompt como fallback."""
+    # 1) Se a IA devolveu um título válido (curto, não é prompt), usa-o
+    if titulo_ia and not _parece_prompt_ou_invalido(titulo_ia, tema_aula):
+        return titulo_ia.strip()
+
+    # 2) Busca no Plano de Ensino uma linha de TE/Unidade/Tema correspondente ao tema pedido
+    linhas_plano = [l.strip() for l in (plano_ensino or "").splitlines() if l.strip()]
+    m_cod = re.search(r"\b(TE\s*[-–:]?\s*\d+|Unidade\s+\d+|Aula\s+\d+)\b", tema_aula or "", re.IGNORECASE)
+    if m_cod:
+        cod_norm = re.sub(r"[\s\-–:]+", "", m_cod.group(1)).lower()
+        for linha in linhas_plano:
+            linha_norm = re.sub(r"[\s\-–:]+", "", linha).lower()
+            if cod_norm in linha_norm and 6 <= len(linha) <= 95:
+                limpa = re.sub(r"^[\-\•\*\s]+", "", linha).strip()
+                if len(limpa) > 80:
+                    limpa = limpa[:77].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…"
+                return limpa
+
+    # 3) Tenta limpar o tema_aula caso seja um nome curto real (ex.: "TE3 – Análise de Requisitos")
+    tema_limpo = (tema_aula or "").strip()
+    if tema_limpo and not _PROMPT_INSTRUCAO_RE.search(tema_limpo) and len(tema_limpo) <= 80:
+        return tema_limpo
+
+    # 4) Se o usuário escreveu um prompt longo ("Crie uma aula sobre X"), extrai apenas o assunto após "sobre/de/para"
+    m_sobre = re.search(r"\b(?:sobre|de|para)\s+([^.;!\n]{4,70})", tema_limpo, re.IGNORECASE)
+    if m_sobre:
+        assunto = m_sobre.group(1).strip(" ,;:-")
+        if assunto and not _PROMPT_INSTRUCAO_RE.search(assunto):
+            return assunto[:1].upper() + assunto[1:]
+
+    # 5) Primeira linha de TE/Unidade do plano de ensino ou nome da matéria (NUNCA o prompt!)
+    for linha in linhas_plano:
+        if re.match(r"^(?:TE\s*\d+|Unidade\s+\d+|Tema\s+\d+)\b", linha, re.IGNORECASE):
+            limpa = linha[:77].rsplit(" ", 1)[0] + "…" if len(linha) > 80 else linha
+            return limpa
+    return (nome_materia or "Apresentação de Aula").strip()[:80]
+
+
 class _SlideGeradoIA(BaseModel):
     titulo: str
     topicos: list[str] = Field(default_factory=list)
@@ -839,6 +904,7 @@ class _SlideGeradoIA(BaseModel):
 
 
 class _DeckNovoIASaida(BaseModel):
+    titulo_apresentacao: str = ""
     resumo_geral: str = ""
     slides: list[_SlideGeradoIA] = Field(default_factory=list)
 
@@ -889,6 +955,7 @@ REGRAS ESTRITAS:
 
 Responda EXCLUSIVAMENTE em JSON válido:
 {{
+  "titulo_apresentacao": "Título limpo e curto da aula (ex.: TE3 – Análise de Requisitos, máximo 70 caracteres)",
   "resumo_geral": "Apresentação aprofundada criada para ...",
   "slides": [
     {{
@@ -905,6 +972,10 @@ Responda EXCLUSIVAMENTE em JSON válido:
     texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
     dados = _DeckNovoIASaida.model_validate(_extrair_json(texto_resp))
 
+    titulo_deck_limpo = extrair_titulo_tema_do_plano(
+        tema_aula, plano_ensino, titulo_ia=dados.titulo_apresentacao, nome_materia=nome_materia
+    )
+
     total_gerados = max(1, len(dados.slides))
     slides_out: list[SlideAnalise] = []
     num_slide = 1
@@ -912,20 +983,30 @@ Responda EXCLUSIVAMENTE em JSON válido:
         if on_progress:
             on_progress(f"Verificando layout e fontes do slide {idx} de {total_gerados}", idx, total_gerados)
         refs = blindar_fontes(sg.referencias, urls_grounding, urls_plano)
+        # Valida título de cada slide: nunca pode ser igual ao prompt ou > 80 chars
+        tit_slide_limpo = sg.titulo.strip()
+        if _parece_prompt_ou_invalido(tit_slide_limpo, tema_aula):
+            tit_slide_limpo = titulo_deck_limpo if idx == 1 else f"{titulo_deck_limpo} — Parte {idx}"
+        # Valida notas para nunca ecoar o prompt literalmente
+        notas_limpas = (sg.notas or "").strip()
+        if _parece_prompt_ou_invalido(notas_limpas, tema_aula) and len(notas_limpas) <= len(tema_aula) + 15:
+            notas_limpas = ""
+
         # Item 4: Divide automaticamente slides densos de forma equilibrada sem pedir aprovação
         blocos, fonte_efetiva = dividir_topicos_equilibrado(
             sg.topicos, LARGURA_CORPO_SEM_IMG_IN, ALTURA_CORPO_IN, 24
         )
         total_partes = len(blocos)
         for p_idx, topicos_parte in enumerate(blocos, start=1):
-            tit_parte = formatar_titulo_parte(sg.titulo, p_idx, total_partes)
-            lay = verificar_transbordo_slide(tit_parte, topicos_parte, tamanho_corpo_pt=fonte_efetiva)
+            tit_parte = formatar_titulo_parte(tit_slide_limpo, p_idx, total_partes)
+            # Item 1 (v9): Recalcula layout na caixa recomendada; slides divididos começam com status limpo
+            lay = verificar_transbordo_slide(tit_parte, topicos_parte, tamanho_corpo_pt=24)
             alertas = (
                 [AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)]
-                if lay.transborda and lay.sugerir_dividir
+                if (total_partes == 1 and lay.transborda and lay.sugerir_dividir)
                 else []
             )
-            justif = f"Slide gerado a partir do Plano de Ensino para '{tema_aula}'."
+            justif = f"Slide gerado a partir do Plano de Ensino para '{titulo_deck_limpo}'."
             if total_partes > 1:
                 justif = f"Dividido automaticamente em {total_partes} slides · {justif}"
             slides_out.append(
@@ -935,7 +1016,7 @@ Responda EXCLUSIVAMENTE em JSON válido:
                     eh_novo=True,
                     status_analise="acessibilidade" if alertas else "ok",
                     original=None,
-                    sugerido=SlideConteudo(titulo=tit_parte, topicos=topicos_parte, notas=sg.notas, imagens=[]),
+                    sugerido=SlideConteudo(titulo=tit_parte, topicos=topicos_parte, notas=notas_limpas, imagens=[]),
                     justificativa=justif,
                     alteracoes=[],
                     alertas_acessibilidade=alertas,
@@ -944,11 +1025,11 @@ Responda EXCLUSIVAMENTE em JSON válido:
             )
             num_slide += 1
 
-    nome_arq = re.sub(r"[^\w\-]+", "_", tema_aula.strip())[:48].strip("_") or "Nova_Apresentacao"
+    nome_arq = re.sub(r"[^\w\-]+", "_", titulo_deck_limpo)[:48].strip("_") or "Nova_Apresentacao"
     deck = DeckAnalise(
         deck_id="deck-1",
         nome_arquivo=f"{nome_arq}.pptx",
-        resumo_geral=dados.resumo_geral or f"Apresentação criada com {len(slides_out)} slides para '{tema_aula}'.",
+        resumo_geral=dados.resumo_geral or f"Apresentação criada com {len(slides_out)} slides para '{titulo_deck_limpo}'.",
         lacunas_plano=[],
         score_acessibilidade_antes=100,
         slides=slides_out,

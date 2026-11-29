@@ -391,6 +391,16 @@
             <span class="text-sm font-semibold text-puc-tinta">Slides</span>
             <span id="contador-decisoes" class="text-sm text-puc-apoio"></span>
           </div>
+          <div class="space-y-2">
+            <button id="btn-dividir-todos" type="button" disabled class="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 transition disabled:opacity-50 disabled:cursor-not-allowed disabled:bg-zinc-50 disabled:border-zinc-200 disabled:text-puc-apoio">
+              <i data-lucide="scissors"></i>
+              <span id="label-btn-dividir-todos">Nenhum slide com excesso de texto</span>
+            </button>
+            <div id="banner-divisao-lote" class="hidden rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 flex items-center justify-between gap-2">
+              <span id="texto-divisao-lote"></span>
+              <button id="btn-desfazer-divisao-lote" type="button" class="shrink-0 font-semibold text-puc-vinho hover:underline">Desfazer</button>
+            </div>
+          </div>
           <div id="filtros-sidebar-slides" class="flex flex-wrap gap-1.5 px-0.5" role="group" aria-label="Filtrar slides"></div>
           <div id="lista-slides-nav" class="space-y-1 max-h-[56vh] overflow-y-auto pr-1"></div>
           <div class="pt-3 border-t border-zinc-200 space-y-2.5">

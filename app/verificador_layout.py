@@ -188,11 +188,9 @@ def verificar_transbordo_slide(
     largura_corpo = LARGURA_CORPO_COM_IMG_IN if tem_imagem else LARGURA_CORPO_SEM_IMG_IN
     aviso_pequena = tamanho_corpo_pt < FONTE_MINIMA_ABSOLUTA or tamanho_titulo_pt < FONTE_MINIMA_ABSOLUTA
 
-    # Checa título
-    char_w_tit = _largura_media_char_in(tamanho_titulo_pt)
-    chars_tit = max(10, int(LARGURA_TITULO_IN / char_w_tit))
-    linhas_tit = max(1, math.ceil(len((titulo or "").strip()) / chars_tit))
-    tit_transborda_v = (linhas_tit * _altura_linha_in(tamanho_titulo_pt, 1.15)) > ALTURA_TITULO_IN
+    # Checa título usando a mesma lógica de ajuste (até 2 linhas com redução até 26pt nunca exige dividir o corpo!)
+    _, tam_tit_ef, linhas_tit, _ = ajustar_titulo_para_area(titulo or "", LARGURA_TITULO_IN, tamanho_titulo_pt)
+    tit_transborda_v = linhas_tit > 2
 
     # Checa corpo
     itens = [t.strip() for t in (topicos or []) if t and t.strip()]

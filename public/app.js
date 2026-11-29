@@ -33,6 +33,7 @@ const state = {
   usandoPlanoReaproveitado: false,
   dragSlideIndex: null,
   filtroSidebar: "todos",
+  undoDivisaoLote: null,
   visibilidadeSlide: { original: true, atualizado: true },
 };
 
@@ -1186,6 +1187,31 @@ window.definirFiltroSidebar = function (filtro) {
   renderListaSlidesNav();
   refreshIcons();
 };
+function slidePrecisaDividir(deck, slide) {
+  if (!deck || !slide) return false;
+  const k = slideKey(deck.deck_id, slide.id);
+  if ((state.decisoes[k] || "aprovado") === "descartado") return false;
+  const ed = state.edicoes[k] || { titulo: slide.sugerido?.titulo || "", topicos: slide.sugerido?.topicos || [] };
+  const itens = (ed.topicos || []).filter((t) => String(t || "").trim());
+  if (itens.length < 4) return false;
+  const temImg = Boolean(slide.ilustracao_url || (slide.original?.imagens || []).some((i) => i.url));
+  const med = verificarTransbordoLocal(ed.titulo, itens, FONTE_TITULO_PADRAO, FONTE_CORPO_PADRAO, temImg);
+  return Boolean(med.transborda);
+}
+
+function atualizarBotaoDividirTodos() {
+  const deck = currentDeck();
+  const btn = $("btn-dividir-todos");
+  const lbl = $("label-btn-dividir-todos");
+  if (!deck || !btn || !lbl) return;
+  const excedentes = deck.slides.filter((s) => slidePrecisaDividir(deck, s));
+  const n = excedentes.length;
+  btn.disabled = n === 0;
+  lbl.textContent = n > 0
+    ? `Dividir slides com excesso de texto (${n})`
+    : "Nenhum slide com excesso de texto";
+}
+
 function renderListaSlidesNav() {
   const deck = currentDeck();
   const nav = $("lista-slides-nav");
@@ -1284,6 +1310,7 @@ function renderListaSlidesNav() {
   }
 
   $("contador-decisoes").textContent = `${aprovados}/${deck.slides.length}`;
+  atualizarBotaoDividirTodos();
 }
 
 window.selecionarSlide = function (idx) {
@@ -1482,21 +1509,26 @@ function atualizarPreviewEVerificacaoLayout() {
   }
   $("preview-slide-escala").textContent = `Título ${f.tituloPt}pt · Corpo ${f.corpoPt}pt`;
 
-  // Item 2.5: verifica transbordo em tempo real
+  // Item 1 (v9): Usa exatamente a mesma medição real na caixa no tamanho recomendado (sem flags obsoletas)
   const layoutRes = verificarTransbordoLocal(ed.titulo, ed.topicos || [], f.tituloPt, f.corpoPt, temImg);
   state.layoutSlide[k] = layoutRes;
+  const slideDenso = slidePrecisaDividir(deck, slide);
+  if (!slideDenso) {
+    slide.alertas_acessibilidade = (slide.alertas_acessibilidade || []).filter((a) => a.tipo !== "excesso_texto");
+    if (slide.status_analise === "acessibilidade" && slide.alertas_acessibilidade.length === 0) {
+      slide.status_analise = "ok";
+    }
+  }
 
   const banner = $("banner-layout-alerta");
   const bannerTxt = $("banner-layout-texto");
   const btnDividir = $("btn-dividir-slide");
-  const temExcessoTexto = (slide.alertas_acessibilidade || []).some((a) => a.tipo === "excesso_texto");
-  const slideDenso = Boolean(layoutRes.sugerir_dividir || layoutRes.transborda || temExcessoTexto || (ed.topicos || []).length >= 6);
 
   const msgs = [];
   if (layoutRes.transborda) msgs.push(layoutRes.mensagem);
   if (slide.ajustes_layout && slide.ajustes_layout.length) msgs.push(...slide.ajustes_layout);
   if (slideDenso && !layoutRes.transborda) {
-    msgs.push("Slide com excesso de texto/tópicos. Você pode dividi-lo em 2 slides para melhorar a legibilidade.");
+    msgs.push("Slide excede a caixa no tamanho recomendado (24pt). Você pode dividi-lo em 2 slides.");
   }
 
   if (msgs.length) {
@@ -1509,6 +1541,7 @@ function atualizarPreviewEVerificacaoLayout() {
   if (btnDividir) {
     btnDividir.classList.toggle("hidden", !slideDenso);
   }
+  atualizarBotaoDividirTodos();
 
   // Atualiza ponto de status na sidebar e badge único do topo
   const st = nivelStatusSlide(slide, layoutRes);
@@ -2023,6 +2056,137 @@ function setupStep2() {
       btn.innerHTML = `<i data-lucide="scissors"></i> Dividir em 2 slides`;
       refreshIcons();
     }
+  });
+
+  $("btn-dividir-todos").addEventListener("click", async () => {
+    const deck = currentDeck();
+    if (!deck) return;
+    const excedentes = deck.slides.filter((s) => slidePrecisaDividir(deck, s));
+    if (!excedentes.length) return;
+
+    const btn = $("btn-dividir-todos");
+    btn.disabled = true;
+    $("label-btn-dividir-todos").textContent = "Dividindo slides…";
+
+    // Snapshot completo para "Desfazer"
+    const snapshot = {
+      deckId: deck.deck_id,
+      slides: JSON.parse(JSON.stringify(deck.slides)),
+      decisoes: JSON.parse(JSON.stringify(state.decisoes)),
+      edicoes: JSON.parse(JSON.stringify(state.edicoes)),
+      fontesSlide: JSON.parse(JSON.stringify(state.fontesSlide)),
+      layoutSlide: JSON.parse(JSON.stringify(state.layoutSlide)),
+      slideIndex: state.slideIndex,
+    };
+
+    try {
+      const payload = {
+        slides: excedentes.map((s) => {
+          const k = slideKey(deck.deck_id, s.id);
+          const ed = state.edicoes[k] || s.sugerido;
+          const temImg = Boolean(s.ilustracao_url || (s.original?.imagens || []).some((i) => i.url));
+          return {
+            slide_id: s.id,
+            titulo: ed.titulo || s.sugerido.titulo || "",
+            topicos: ed.topicos || s.sugerido.topicos || [],
+            notas: ed.notas || s.sugerido.notas || "",
+            tem_imagem: temImg,
+          };
+        }),
+      };
+
+      const res = await fetch("/api/slides/dividir-lote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Falha ao dividir slides em lote.");
+
+      const mapa = data.resultados || {};
+      const novosSlides = [];
+      let totalDiv = 0;
+
+      for (const s of deck.slides) {
+        const partes = mapa[s.id];
+        if (!partes || partes.length < 2) {
+          novosSlides.push(s);
+          continue;
+        }
+        totalDiv++;
+        const k1 = slideKey(deck.deck_id, s.id);
+        const p1 = partes[0];
+        state.edicoes[k1] = { titulo: p1.titulo, topicos: [...p1.topicos], notas: p1.notas || "" };
+        s.sugerido = { ...s.sugerido, ...state.edicoes[k1] };
+        s.alertas_acessibilidade = (s.alertas_acessibilidade || []).filter((a) => a.tipo !== "excesso_texto");
+        s.status_analise = s.alertas_acessibilidade.length ? s.status_analise : "ok";
+        state.fontesSlide[k1] = { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO, manual: false };
+        state.layoutSlide[k1] = verificarTransbordoLocal(p1.titulo, p1.topicos, FONTE_TITULO_PADRAO, FONTE_CORPO_PADRAO, false);
+        novosSlides.push(s);
+
+        for (let pi = 1; pi < partes.length; pi++) {
+          const pp = partes[pi];
+          const novoId = `${s.id}-p${pi + 1}-${Date.now().toString(36).slice(-3)}`;
+          const novoSlide = {
+            id: novoId,
+            numero: novosSlides.length + 1,
+            eh_novo: true,
+            status_analise: "ok",
+            original: null,
+            sugerido: { titulo: pp.titulo, topicos: [...pp.topicos], notas: pp.notas || "", imagens: [] },
+            justificativa: `Dividido automaticamente em ${partes.length} slides para melhorar a legibilidade.`,
+            alteracoes: [],
+            alertas_acessibilidade: [],
+            fontes: [],
+            ilustracao_url: null,
+            ilustracao_alt: null,
+            ajustes_layout: [],
+          };
+          const kp = slideKey(deck.deck_id, novoId);
+          state.decisoes[kp] = "aprovado";
+          state.edicoes[kp] = { titulo: pp.titulo, topicos: [...pp.topicos], notas: pp.notas || "" };
+          state.fontesSlide[kp] = { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO, manual: false };
+          state.layoutSlide[kp] = verificarTransbordoLocal(pp.titulo, pp.topicos, FONTE_TITULO_PADRAO, FONTE_CORPO_PADRAO, false);
+          novosSlides.push(novoSlide);
+        }
+      }
+
+      if (totalDiv > 0) {
+        state.undoDivisaoLote = snapshot;
+        deck.slides = novosSlides;
+        renumerarSlides(deck);
+        $("texto-divisao-lote").textContent = `${totalDiv} ${totalDiv === 1 ? "slide dividido" : "slides divididos"} · deck agora tem ${deck.slides.length} slides`;
+        $("banner-divisao-lote").classList.remove("hidden");
+        renderListaSlidesNav();
+        renderSlideAtual();
+        refreshIcons();
+        agendarAutoSave();
+      }
+    } catch (err) {
+      showAlert(`Erro ao dividir slides em lote: ${err.message}`, "error");
+    } finally {
+      atualizarBotaoDividirTodos();
+      refreshIcons();
+    }
+  });
+
+  $("btn-desfazer-divisao-lote").addEventListener("click", () => {
+    const snap = state.undoDivisaoLote;
+    const deck = currentDeck();
+    if (!snap || !deck || snap.deckId !== deck.deck_id) return;
+    deck.slides = snap.slides;
+    state.decisoes = snap.decisoes;
+    state.edicoes = snap.edicoes;
+    state.fontesSlide = snap.fontesSlide;
+    state.layoutSlide = snap.layoutSlide;
+    state.slideIndex = Math.min(snap.slideIndex, Math.max(0, deck.slides.length - 1));
+    state.undoDivisaoLote = null;
+    $("banner-divisao-lote").classList.add("hidden");
+    renderListaSlidesNav();
+    renderSlideAtual();
+    refreshIcons();
+    agendarAutoSave();
+    showAlert("Divisão em lote desfeita. Slides restaurados ao estado anterior.", "info");
   });
 
   $("btn-ir-exportar").addEventListener("click", () => goToStep(3));
