@@ -189,7 +189,7 @@ def _normalizar_texto_plano(texto: str) -> str:
 
 
 def _obra_consta_no_plano(titulo: str, texto_plano: str | None) -> bool:
-    """Confirma se a obra citada como 'plano_ensino' realmente aparece no texto do Plano de Ensino."""
+    """Confirma se a obra citada como 'plano_ensino' realmente aparece na bibliografia do Plano de Ensino."""
     if not texto_plano or not texto_plano.strip():
         return False
     tit_strip = (titulo or "").strip()
@@ -198,16 +198,31 @@ def _obra_consta_no_plano(titulo: str, texto_plano: str | None) -> bool:
     if tit_strip.lower().startswith("plano de ensino"):
         return True
     tit_norm = _normalizar_texto_plano(tit_strip)
-    plano_norm = _normalizar_texto_plano(texto_plano)
-    if not tit_norm or not plano_norm:
+    if not tit_norm:
         return False
-    if len(tit_norm) >= 6 and tit_norm[:30].strip() in plano_norm:
-        return True
-    palavras = [p for p in tit_norm.split() if len(p) >= 4]
-    if len(palavras) < 2:
-        return tit_norm in plano_norm
-    hits = sum(1 for p in palavras if p in plano_norm)
-    return hits >= 2 and (hits / len(palavras)) >= 0.60
+
+    obras = extrair_bibliografia_plano(texto_plano)
+    if obras:
+        palavras = [p for p in tit_norm.split() if len(p) >= 4]
+        for obra in obras:
+            obra_norm = _normalizar_texto_plano(obra)
+            if not obra_norm:
+                continue
+            if len(tit_norm) >= 6 and tit_norm[:30].strip() in obra_norm:
+                return True
+            if len(obra_norm) >= 6 and obra_norm[:30].strip() in tit_norm:
+                return True
+            if len(palavras) >= 3:
+                hits = sum(1 for p in palavras if p in obra_norm)
+                if (hits / len(palavras)) >= 0.80:
+                    return True
+        return False
+
+    # Sem seção de bibliografia: compara no texto inteiro apenas pelo início do título
+    plano_norm = _normalizar_texto_plano(texto_plano)
+    if not plano_norm:
+        return False
+    return len(tit_norm) >= 4 and tit_norm[:30].strip() in plano_norm
 
 
 def blindar_fontes(
@@ -223,11 +238,12 @@ def blindar_fontes(
     blindadas: list[Fonte] = []
 
     for f in fontes:
+        url_orig = (f.url or "").strip().rstrip(".,;)") or None
         url_norm = _normalizar_url(f.url)
         url_busca = f.url_busca_biblioteca or gerar_url_busca_biblioteca(f.titulo)
         if f.tipo == "plano_ensino":
             if _obra_consta_no_plano(f.titulo, texto_plano):
-                url_valida = url_norm if _url_permitida(url_norm, grounding_set, plano_set) else None
+                url_valida = url_orig if _url_permitida(url_norm, grounding_set, plano_set) else None
                 blindadas.append(
                     Fonte(
                         titulo=f.titulo,
@@ -253,8 +269,8 @@ def blindar_fontes(
             if _url_permitida(url_norm, grounding_set, plano_set):
                 blindadas.append(
                     Fonte(
-                        titulo=f.titulo or urls_grounding.get(url_norm, url_norm),
-                        url=url_norm,
+                        titulo=f.titulo or urls_grounding.get(url_norm, url_orig or url_norm),
+                        url=url_orig,
                         tipo="web_verificada",
                         trecho_evidencia=f.trecho_evidencia,
                         status_biblioteca=f.status_biblioteca,
@@ -597,11 +613,11 @@ def analisar_deck(
             fim_n = i + len(lote)
             on_progress(f"Analisando slides {inicio_n}–{fim_n} de {len(slides_extraidos)} ({nome_arquivo})", i)
         prompt = _montar_prompt_lote(lote, alertas_mapa, plano_ensino)
-        lote_falhou_json = False
+        lote_falhou_motivo: str | None = None
         try:
             dados, urls_grounding = _chamar_e_validar_json(prompt, _LoteIASaida, usar_grounding=usar_grounding)
-        except (json.JSONDecodeError, ValidationError, ValueError):
-            lote_falhou_json = True
+        except (json.JSONDecodeError, ValidationError, ValueError, RuntimeError) as exc:
+            lote_falhou_motivo = "timeout" if isinstance(exc, RuntimeError) else "json"
             dados = _LoteIASaida(resumo_parcial="", slides=[])
             urls_grounding = {}
 
@@ -623,11 +639,12 @@ def analisar_deck(
                     alertas_slide.append(
                         AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)
                     )
-                justif_fallback = (
-                    "A IA não devolveu uma resposta válida para este lote; revise este slide manualmente."
-                    if lote_falhou_json
-                    else "Slide mantido sem alterações sugeridas pela IA."
-                )
+                if lote_falhou_motivo == "timeout":
+                    justif_fallback = "A IA não respondeu a tempo para este lote; revise este slide manualmente."
+                elif lote_falhou_motivo == "json":
+                    justif_fallback = "A IA não devolveu uma resposta válida para este lote; revise este slide manualmente."
+                else:
+                    justif_fallback = "Slide mantido sem alterações sugeridas pela IA."
                 slides_analisados.append(
                     SlideAnalise(
                         id=s.id,
@@ -738,7 +755,7 @@ def auditar_cobertura_plano(
         dados, urls_grounding = _chamar_e_validar_json(
             prompt, _CuradoriaPlanoIASaida, usar_grounding=usar_grounding
         )
-    except (json.JSONDecodeError, ValidationError, ValueError):
+    except (json.JSONDecodeError, ValidationError, ValueError, RuntimeError):
         if decks:
             aviso = "Aviso: a IA não devolveu uma resposta válida para a matriz de cobertura do Plano de Ensino; revise a cobertura manualmente."
             decks[0].resumo_geral = f"{decks[0].resumo_geral} {aviso}".strip()

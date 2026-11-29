@@ -241,7 +241,7 @@ def test_blindagem_anti_alucinacao_bloqueia_url_inventada():
         texto_plano="Link do Plano — https://www.pucpr.br/plano-exemplo",
     )
     assert blindadas[0].tipo == "web_verificada"
-    assert blindadas[0].url == "https://owasp.org/www-project-top-ten"
+    assert blindadas[0].url == "https://owasp.org/www-project-top-ten/"
 
     # URL inventada deve ser removida e rebaixada para verificacao_manual
     assert blindadas[1].tipo == "verificacao_manual"
@@ -249,7 +249,7 @@ def test_blindagem_anti_alucinacao_bloqueia_url_inventada():
     assert "não confirmada" in blindadas[1].titulo
 
     assert blindadas[2].tipo == "plano_ensino"
-    assert blindadas[2].url == "https://pucpr.br/plano-exemplo"
+    assert blindadas[2].url == "https://www.pucpr.br/plano-exemplo"
 
     # Alteração com apenas URL inventada deve ser marcada como verificada=False
     alt_falsa = AlteracaoSugerida(

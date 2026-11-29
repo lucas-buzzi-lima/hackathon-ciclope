@@ -2487,7 +2487,7 @@ function renderIndiceReferenciasEtapa3(deck) {
 
   (deck.slides || []).forEach((slide, idx) => {
     const k = slideKey(deck.deck_id, slide.id);
-    if ((state.decisoes[k] || "pendente") === "descartado") return;
+    if ((state.decisoes[k] || "pendente") !== "aprovado") return;
     const refs = [];
     (slide.alteracoes || []).forEach((a) => (a.referencias || []).forEach((r) => refs.push(r)));
     if (!refs.length && slide.fontes) slide.fontes.forEach((r) => refs.push(r));
@@ -2781,7 +2781,7 @@ function escapeHtml(str) {
 }
 
 function escapeAttr(str) {
-  return String(str ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+  return escapeHtml(String(str ?? "").replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
 }
 
 function setupModais() {
@@ -2853,15 +2853,33 @@ function setupModais() {
   });
 
   const modalPerfil = $("modal-perfil");
+  const atualizarCampoSenhaEmail = () => {
+    if (!state.professor) return;
+    const emailAtual = (state.professor.email || "").trim().toLowerCase();
+    const emailNovo = ($("perfil-email")?.value || "").trim().toLowerCase();
+    const mudou = Boolean(emailNovo && emailNovo !== emailAtual);
+    $("wrap-perfil-senha-email")?.classList.toggle("hidden", !mudou);
+    const inpSenhaEmail = $("perfil-senha-email");
+    if (inpSenhaEmail) {
+      inpSenhaEmail.required = mudou;
+      if (!mudou) inpSenhaEmail.value = "";
+    }
+  };
   const abrirModalPerfil = () => {
     if (!state.professor || !modalPerfil) return;
     const isDemo = (state.professor.email || "").toLowerCase() === "prof.demo@pucpr.edu.br";
     $("perfil-nome").value = state.professor.nome || "";
     $("perfil-email").value = state.professor.email || "";
     $("perfil-email").disabled = isDemo;
+    if ($("perfil-senha-email")) $("perfil-senha-email").value = "";
+    atualizarCampoSenhaEmail();
     $("perfil-aviso-demo")?.classList.toggle("hidden", !isDemo);
     $("perfil-senha-atual").value = "";
     $("perfil-senha-nova").value = "";
+    if ($("perfil-senha-confirmar")) {
+      $("perfil-senha-confirmar").value = "";
+      $("perfil-senha-confirmar").disabled = isDemo;
+    }
     $("perfil-senha-atual").disabled = isDemo;
     $("perfil-senha-nova").disabled = isDemo;
     const btnSenha = $("btn-salvar-perfil-senha");
@@ -2870,6 +2888,7 @@ function setupModais() {
     $("perfil-senha-msg")?.classList.add("hidden");
     modalPerfil.classList.remove("hidden");
   };
+  $("perfil-email")?.addEventListener("input", atualizarCampoSenhaEmail);
   $("header-prof-nome")?.addEventListener("click", abrirModalPerfil);
   $("btn-fechar-modal-perfil")?.addEventListener("click", () => modalPerfil?.classList.add("hidden"));
   modalPerfil?.addEventListener("click", (e) => {
@@ -2887,11 +2906,13 @@ function setupModais() {
         body: JSON.stringify({
           nome: $("perfil-nome").value.trim(),
           email: $("perfil-email").value.trim(),
+          senha_atual: $("perfil-senha-email")?.value || "",
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Não foi possível atualizar o perfil.");
       state.professor = data.professor;
+      atualizarCampoSenhaEmail();
       atualizarUIAuth();
       msgEl.textContent = "Dados do perfil atualizados.";
       msgEl.className = "text-sm font-medium text-emerald-700";
@@ -2907,20 +2928,29 @@ function setupModais() {
     e.preventDefault();
     const msgEl = $("perfil-senha-msg");
     msgEl.classList.add("hidden");
+    const novaSenha = $("perfil-senha-nova").value;
+    const confirmarSenha = $("perfil-senha-confirmar")?.value ?? "";
+    if (novaSenha !== confirmarSenha) {
+      msgEl.textContent = "A confirmação da nova senha não confere.";
+      msgEl.className = "text-sm font-medium text-red-700";
+      msgEl.classList.remove("hidden");
+      return;
+    }
     try {
       const res = await fetch("/api/auth/senha", {
         method: "PUT",
         headers: authHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           senha_atual: $("perfil-senha-atual").value,
-          nova_senha: $("perfil-senha-nova").value,
+          nova_senha: novaSenha,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Não foi possível alterar a senha.");
       $("perfil-senha-atual").value = "";
       $("perfil-senha-nova").value = "";
-      msgEl.textContent = "Senha alterada com sucesso.";
+      if ($("perfil-senha-confirmar")) $("perfil-senha-confirmar").value = "";
+      msgEl.textContent = "Senha alterada com sucesso. Outras sessões foram encerradas.";
       msgEl.className = "text-sm font-medium text-emerald-700";
       msgEl.classList.remove("hidden");
     } catch (err) {

@@ -105,7 +105,7 @@ def test_1_3_grounding_resolve_redirect_e_bloqueia_url_inventada_mesmo_dominio(m
     res = analisador.blindar_fontes([f_ok, f_fake], mapa, set())
 
     assert res[0].tipo == "web_verificada"
-    assert res[0].url == "https://owasp.org/www-project-top-ten"
+    assert res[0].url == "https://owasp.org/www-project-top-ten/"
     assert res[1].tipo == "verificacao_manual"
     assert res[1].url is None
 

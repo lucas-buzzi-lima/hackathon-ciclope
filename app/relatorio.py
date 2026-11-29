@@ -2,20 +2,11 @@
 
 from html import escape
 
+from app.gerador_pptx import _formatar_lista_slides_ref
+
 
 def _escapar_celula_md(texto: str) -> str:
     return (texto or "-").replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip() or "-"
-
-
-def _formatar_lista_slides_rel(nums: list[int]) -> str:
-    unicos = sorted(set(nums))
-    if not unicos:
-        return ""
-    if len(unicos) == 1:
-        return f"slide {unicos[0]}"
-    if len(unicos) == 2:
-        return f"slides {unicos[0]} e {unicos[1]}"
-    return "slides " + ", ".join(str(n) for n in unicos[:-1]) + f" e {unicos[-1]}"
 
 
 def _coletar_indice_e_pendencias(slides: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -26,6 +17,9 @@ def _coletar_indice_e_pendencias(slides: list[dict]) -> tuple[list[dict], list[d
     pend_vistos: set[tuple[int, str]] = set()
 
     for idx_s, slide in enumerate(slides, start=1):
+        decisao_s = str(slide.get("decisao") or "aprovado").strip().lower()
+        if decisao_s != "aprovado":
+            continue
         st_titulo = str(slide.get("titulo") or f"Slide {idx_s}")
         alteracoes = slide.get("alteracoes") or []
         achou_pendencia_slide = False
@@ -148,13 +142,17 @@ def gerar_relatorio_markdown(dados: dict) -> str:
         para_texto = str(slide.get("para") or "-")
         motivo = str(slide.get("motivo") or "-")
         linhas.append(f"### Slide {idx}: {st_titulo} ({decisao})")
+        nao_aplicada = decisao != "aprovado"
         alteracoes = slide.get("alteracoes") or []
         if alteracoes:
+            if nao_aplicada:
+                linhas.append("- _Sugestão não aplicada (slide mantido original)_")
             for idx_a, alt in enumerate(alteracoes, start=1):
                 if not isinstance(alt, dict):
                     continue
                 cat = str(alt.get("categoria") or "atualização").strip()
-                linhas.append(f"- **Alteração {idx_a} ({cat}):**")
+                rotulo_na = " — Sugestão não aplicada (slide mantido original)" if nao_aplicada else ""
+                linhas.append(f"- **Alteração {idx_a} ({cat}){rotulo_na}:**")
                 linhas.append(f"  - **De:** {str(alt.get('o_que_muda') or '-')}")
                 linhas.append(f"  - **Para:** {str(alt.get('para_o_que_muda') or '-')}")
                 linhas.append(f"  - **Motivo:** {str(alt.get('motivo') or '-')}")
@@ -181,7 +179,7 @@ def gerar_relatorio_markdown(dados: dict) -> str:
     linhas.extend(["## Índice de referências", ""])
     if indice_refs:
         for item in indice_refs:
-            slides_lbl = _formatar_lista_slides_rel(item["slides"])
+            slides_lbl = _formatar_lista_slides_ref(item["slides"])
             suf = f" ({slides_lbl})" if slides_lbl else ""
             if item["url"]:
                 linhas.append(f"- [{item['titulo']}]({item['url']}){suf}")
@@ -267,13 +265,20 @@ def gerar_relatorio_html(dados: dict) -> str:
 
     blocos_slides = ""
     for idx, slide in enumerate(slides, start=1):
+        decisao_s = str(slide.get("decisao") or "aprovado")
+        nao_aplicada = decisao_s != "aprovado"
         alteracoes = slide.get("alteracoes") or []
         if alteracoes:
-            corpo_slide = ""
+            corpo_slide = (
+                "<p><em>Sugestão não aplicada (slide mantido original)</em></p>"
+                if nao_aplicada
+                else ""
+            )
             for idx_a, alt in enumerate(alteracoes, start=1):
                 if not isinstance(alt, dict):
                     continue
                 cat = escape(str(alt.get("categoria") or "atualização"))
+                rotulo_na = " — Sugestão não aplicada (slide mantido original)" if nao_aplicada else ""
                 refs_a_html = _render_refs_html(alt.get("referencias") or [])
                 aviso_a = (
                     "<p class='aviso'><strong>verificacao_manual:</strong> confirmar dado/fonte manualmente.</p>"
@@ -282,7 +287,7 @@ def gerar_relatorio_html(dados: dict) -> str:
                 )
                 corpo_slide += (
                     "<div class='alteracao'>"
-                    f"<p><strong>Alteração {idx_a} ({cat})</strong></p>"
+                    f"<p><strong>Alteração {idx_a} ({cat}){rotulo_na}</strong></p>"
                     f"<p><strong>De:</strong> {escape(str(alt.get('o_que_muda') or '-'))}</p>"
                     f"<p><strong>Para:</strong> {escape(str(alt.get('para_o_que_muda') or '-'))}</p>"
                     f"<p><strong>Motivo:</strong> {escape(str(alt.get('motivo') or '-'))}</p>"
@@ -316,7 +321,7 @@ def gerar_relatorio_html(dados: dict) -> str:
     indice_refs, pendencias = _coletar_indice_e_pendencias(slides)
     itens_indice = ""
     for item in indice_refs:
-        slides_lbl = _formatar_lista_slides_rel(item["slides"])
+        slides_lbl = _formatar_lista_slides_ref(item["slides"])
         suf = f" ({escape(slides_lbl)})" if slides_lbl else ""
         r_url = _url_segura_html(item["url"])
         r_tit = escape(item["titulo"])

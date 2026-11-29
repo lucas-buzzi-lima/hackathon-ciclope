@@ -82,22 +82,25 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
     referencias: list[dict] = []
     verificacao_manual = False
     motivos: list[str] = []
+    alteracoes_out: list[dict] = []
 
-    for alt in slide.alteracoes:
-        if alt.motivo:
-            motivos.append(alt.motivo)
-        if not alt.verificada:
-            verificacao_manual = True
-        for ref in alt.referencias:
-            referencias.append(ref.model_dump())
-            if ref.tipo == "verificacao_manual":
+    if slide.decisao == "aprovado":
+        alteracoes_out = [a.model_dump() for a in slide.alteracoes]
+        for alt in slide.alteracoes:
+            if alt.motivo:
+                motivos.append(alt.motivo)
+            if not alt.verificada:
                 verificacao_manual = True
+            for ref in alt.referencias:
+                referencias.append(ref.model_dump())
+                if ref.tipo == "verificacao_manual":
+                    verificacao_manual = True
 
-    if not referencias:
-        for f in slide.fontes:
-            referencias.append(f.model_dump())
-            if f.tipo == "verificacao_manual":
-                verificacao_manual = True
+        if not referencias:
+            for f in slide.fontes:
+                referencias.append(f.model_dump())
+                if f.tipo == "verificacao_manual":
+                    verificacao_manual = True
 
     imagem_local = ilustrador.resolver_caminho_ilustracao(slide.ilustracao_url)
     imagem_adicionada = bool(slide.ilustracao_url and imagem_local)
@@ -127,7 +130,7 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
         "notas": slide.notas,
         "motivo": " | ".join(motivos),
         "verificacao_manual": verificacao_manual,
-        "alteracoes": [a.model_dump() for a in slide.alteracoes],
+        "alteracoes": alteracoes_out,
         "referencias": referencias,
         "imagem_path": str(imagem_local) if imagem_local else None,
         "imagem_adicionada": imagem_adicionada,
@@ -758,6 +761,7 @@ class AuthLoginIn(BaseModel):
 class AuthPerfilIn(BaseModel):
     nome: str
     email: str
+    senha_atual: str = ""
 
 
 class AuthSenhaIn(BaseModel):
@@ -813,8 +817,12 @@ def me_professor(prof: dict = Depends(_obter_professor_atual)):
 @app.put("/api/auth/perfil")
 def atualizar_perfil_professor(req: AuthPerfilIn, prof: dict = Depends(_obter_professor_atual)):
     nome_limpo, email_limpo = _validar_nome_email(req.nome, req.email)
-    if prof["email"].strip().lower() == DEMO_EMAIL and email_limpo != DEMO_EMAIL:
+    email_atual = prof["email"].strip().lower()
+    if email_atual == DEMO_EMAIL and email_limpo != DEMO_EMAIL:
         raise HTTPException(403, "A conta de demonstração não permite alterar o e-mail.")
+    if email_limpo != email_atual:
+        if not req.senha_atual or not db.autenticar_professor(email_atual, req.senha_atual):
+            raise HTTPException(400, "Informe sua senha atual para trocar o e-mail.")
     try:
         atualizado = db.atualizar_professor(prof["id"], nome_limpo, email_limpo)
     except ValueError as exc:
@@ -823,12 +831,22 @@ def atualizar_perfil_professor(req: AuthPerfilIn, prof: dict = Depends(_obter_pr
 
 
 @app.put("/api/auth/senha")
-def alterar_senha_professor(req: AuthSenhaIn, prof: dict = Depends(_obter_professor_atual)):
+def alterar_senha_professor(
+    req: AuthSenhaIn,
+    prof: dict = Depends(_obter_professor_atual),
+    authorization: str | None = Header(default=None),
+):
     if prof["email"].strip().lower() == DEMO_EMAIL:
         raise HTTPException(403, "A conta de demonstração não permite alterar a senha.")
     _validar_senha(req.nova_senha)
     if not db.atualizar_senha_professor(prof["id"], req.senha_atual, req.nova_senha):
         raise HTTPException(400, "Senha atual incorreta.")
+    token_atual = (
+        authorization.split(" ", 1)[1].strip()
+        if authorization and authorization.lower().startswith("bearer ")
+        else None
+    )
+    db.remover_todas_sessoes_professor(prof["id"], exceto_token=token_atual)
     return {"ok": True}
 
 

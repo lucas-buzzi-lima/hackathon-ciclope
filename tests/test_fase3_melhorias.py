@@ -61,9 +61,10 @@ def test_3_1_relatorio_alertas_tema_e_escape_markdown():
     assert r"Falta detalhar \| exemplos práticos" in md
 
 
-def test_3_2_ia_config_preserva_rotulo_com_http_options():
+def test_3_2_ia_config_preserva_rotulo_com_http_options(monkeypatch):
+    monkeypatch.setattr(ia, "rotulos", lambda: {ia.ROTULO: "teste+pucpr.br"})
     cfg = ia.config(temperature=0.2)
-    assert ia.ROTULO in cfg.labels
+    assert cfg.labels[ia.ROTULO] == "teste+pucpr.br"
     assert cfg.http_options is not None and cfg.http_options.timeout == 90_000
 
 

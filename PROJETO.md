@@ -28,12 +28,12 @@ Professores da PUCPR reutilizam apresentações (PPTX e PDF) de semestres anteri
 - Geração de vídeo (Omni) e transcrição de áudio.
 
 ## Como testar
-- Rodar os testes automatizados: `uv run python -m pytest -q` (148 testes cobrindo extração, WCAG por tamanho de texto, blindagem anti-alucinação e grounding, preservação de design PPTX/PDF, imagens/upload em slides, ETA, layout, links, login/Meu perfil/SQLite, referências detalhadas e APIs).
+- Rodar os testes automatizados: `uv run python -m pytest -q` (153 testes cobrindo extração, WCAG por tamanho de texto, blindagem anti-alucinação e grounding, preservação de design PPTX/PDF, imagens/upload em slides, ETA, layout, links, login/Meu perfil/SQLite, referências detalhadas e APIs).
 - Conferir conta Google e rótulo `participante`: `uv run python -m app.verificar`.
 - Subir o servidor: `uv run uvicorn app.server:app --reload --port 8000` e abrir `http://localhost:8000`.
 - Fluxo rápido de demonstração:
   1. Clicar em **"Entrar como Prof. Demo"** (opcional, para turmas/auto-save) e **"Carregar exemplo pronto"** (ou subir PPTX/PDF + Plano de Ensino).
-  2. Conferir a **Matriz de Cobertura**, revisar um slide com **De → Para + Motivo + Referências REAIS** e o novo slide sugerido.
+  2. Conferir a **Matriz de Cobertura**, revisar um slide com **De → Para + Motivo + Referências REAIS**, aprovar o slide (ou usar **Aprovar todos**) e revisar o novo slide sugerido.
   3. Inserir 1 imagem própria em um slide, ajustar tema ou **Manter design original** e exportar o `.pptx` e o **Relatório de Curadoria**.
 
 ## Fatias e entregas concluídas

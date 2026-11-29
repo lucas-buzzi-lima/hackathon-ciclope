@@ -45,11 +45,28 @@ def test_4_2_meu_perfil_editar_senha_e_sair_todas(tmp_path: Path, monkeypatch):
     token1_b = r_login2.json()["token"]
     h1_b = {"Authorization": f"Bearer {token1_b}"}
 
-    # Atualizar nome e e-mail com sucesso
-    r_up = client.put(
+    # Trocar só o nome sem senha -> 200 (B.4)
+    r_so_nome = client.put(
+        "/api/auth/perfil",
+        headers=h1,
+        json={"nome": "Profa. Maria", "email": "maria@pucpr.edu.br"},
+    )
+    assert r_so_nome.status_code == 200
+    assert r_so_nome.json()["professor"]["nome"] == "Profa. Maria"
+
+    # Trocar e-mail sem senha atual -> 400 (B.4)
+    r_sem_senha = client.put(
         "/api/auth/perfil",
         headers=h1,
         json={"nome": "Profa. Maria Silva", "email": "maria.silva@pucpr.edu.br"},
+    )
+    assert r_sem_senha.status_code == 400
+
+    # Atualizar nome e e-mail com senha atual correta -> 200 (B.4)
+    r_up = client.put(
+        "/api/auth/perfil",
+        headers=h1,
+        json={"nome": "Profa. Maria Silva", "email": "maria.silva@pucpr.edu.br", "senha_atual": "senha123"},
     )
     assert r_up.status_code == 200
     assert r_up.json()["professor"]["nome"] == "Profa. Maria Silva"
@@ -59,7 +76,7 @@ def test_4_2_meu_perfil_editar_senha_e_sair_todas(tmp_path: Path, monkeypatch):
     r_dup = client.put(
         "/api/auth/perfil",
         headers=h1,
-        json={"nome": "Profa. Maria Silva", "email": "joao@pucpr.edu.br"},
+        json={"nome": "Profa. Maria Silva", "email": "joao@pucpr.edu.br", "senha_atual": "senha123"},
     )
     assert r_dup.status_code == 409
 
@@ -79,28 +96,35 @@ def test_4_2_meu_perfil_editar_senha_e_sair_todas(tmp_path: Path, monkeypatch):
     )
     assert r_bad_pw.status_code == 400
 
-    # Alterar senha com sucesso -> 200
+    # Alterar senha com sucesso -> 200 e derruba outras sessões mantendo a atual (A.3)
     r_pw = client.put(
         "/api/auth/senha",
         headers=h1,
         json={"senha_atual": "senha123", "nova_senha": "novasenha"},
     )
     assert r_pw.status_code == 200
+    assert client.get("/api/auth/me", headers=h1_b).status_code == 401
+    assert client.get("/api/auth/me", headers=h1).status_code == 200
+    assert (
+        client.post("/api/auth/login", json={"email": "maria.silva@pucpr.edu.br", "senha": "senha123"}).status_code
+        == 401
+    )
 
-    # Login com a nova senha funciona
+    # Login com a nova senha funciona e gera uma nova sessão
     r_relogin = client.post(
         "/api/auth/login",
         json={"email": "maria.silva@pucpr.edu.br", "senha": "novasenha"},
     )
     assert r_relogin.status_code == 200
+    h1_c = {"Authorization": f"Bearer {r_relogin.json()['token']}"}
 
-    # Encerrar todas as sessões invalida ambos os tokens
+    # Encerrar todas as sessões invalida ambos os tokens ativos
     r_sair = client.post("/api/auth/sair-todas", headers=h1)
     assert r_sair.status_code == 200
     assert r_sair.json()["sessoes_encerradas"] >= 2
 
     assert client.get("/api/auth/me", headers=h1).status_code == 401
-    assert client.get("/api/auth/me", headers=h1_b).status_code == 401
+    assert client.get("/api/auth/me", headers=h1_c).status_code == 401
 
 
 def test_4_2_conta_demo_bloqueia_email_e_senha_mas_permite_nome(tmp_path: Path, monkeypatch):
