@@ -178,7 +178,7 @@ def gerar_url_busca_biblioteca(titulo: str | None) -> str | None:
     if len(limpo) < 4 or _TITULO_INVALIDO_BIB_RE.match(limpo):
         return None
     termo = quote(limpo[:120], safe="")
-    return f"https://pergamum-biblioteca.pucpr.br/?termo={termo}"
+    return f"https://pergamum-biblioteca.pucpr.br/pesquisa_geral?for=LIVRE&q={termo}&page=1&perPage=20"
 
 
 _URLS_WCAG_TABELA: set[str] = {

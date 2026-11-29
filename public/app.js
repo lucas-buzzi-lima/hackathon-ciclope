@@ -174,7 +174,7 @@ function definirNivelWcag(nivel, { salvar = true } = {}) {
 }
 
 function setupSeletoresNivelWcag() {
-  document.querySelectorAll('input[name="nivel_wcag_step1"], input[name="nivel_wcag_step3"]').forEach((radio) => {
+  document.querySelectorAll('input[name="nivel_wcag_step3"]').forEach((radio) => {
     radio.addEventListener("change", () => {
       if (radio.checked) {
         definirNivelWcag(radio.value);
@@ -324,7 +324,7 @@ function montarUrlBibliotecaPucpr(ref) {
   if (titulo.length < 4 || _TITULO_GENERICO_RE.test(titulo)) {
     return null;
   }
-  return `https://pergamum-biblioteca.pucpr.br/?termo=${encodeURIComponent(titulo.slice(0, 120))}`;
+  return `https://pergamum-biblioteca.pucpr.br/pesquisa_geral?for=LIVRE&q=${encodeURIComponent(titulo.slice(0, 120))}&page=1&perPage=20`;
 }
 
 // ==================== ITEM 2.5: VERIFICADOR DE TRANSBORDO LOCAL (ESPELHO DO PYTHON) ====================

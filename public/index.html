@@ -110,13 +110,13 @@
   <!-- Cabeçalho Único Institucional PUCPR -->
   <header class="lg:sticky lg:top-0 z-30 shadow-sm">
     <div class="bg-puc-vinho text-white">
-      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 grid grid-cols-1 lg:grid-cols-3 items-center gap-3">
-        <!-- Esquerda: Logo maior + Curadoria de Materiais Didáticos -->
-        <div class="flex items-center gap-4 min-w-0 justify-between lg:justify-start">
-          <div class="flex items-center gap-4 min-w-0">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <!-- Esquerda: Logo maior + Lúmen - Curadoria de Materiais Didáticos -->
+        <div class="flex items-center gap-3.5 shrink-0 justify-between lg:justify-start">
+          <div class="flex items-center gap-3.5">
             <img src="/logo/pucpr_logo_branco.png" alt="PUCPR" class="h-11 sm:h-12 w-auto object-contain shrink-0">
-            <div class="min-w-0">
-              <span class="text-sm sm:text-base font-semibold text-white truncate block">Curadoria de Materiais Didáticos</span>
+            <div>
+              <span class="text-sm sm:text-base font-semibold text-white sm:whitespace-nowrap block">Lúmen - Curadoria de Materiais Didáticos</span>
               <span id="badge-autosave" role="status" aria-live="polite" class="hidden text-xs text-emerald-200 font-medium block"></span>
             </div>
           </div>
@@ -345,38 +345,6 @@
                 <input id="input-tema-nova-aula" type="text" placeholder="Ex.: TE3 – Análise de Requisitos"
                   class="w-full rounded-lg border border-zinc-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho">
               </div>
-            </div>
-
-            <!-- Seletor de Nível de Acessibilidade WCAG 2.2 (Passo 4) -->
-            <div class="pt-4 border-t border-zinc-200 space-y-2.5">
-              <span id="lbl-nivel-wcag-step1" class="block text-sm font-semibold text-puc-tinta">Nível de acessibilidade (WCAG 2.2)</span>
-              <div id="radiogroup-nivel-step1" role="radiogroup" aria-labelledby="lbl-nivel-wcag-step1" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-sm">
-                <label class="nivel-wcag-card min-h-[44px] cursor-pointer rounded-xl border-2 p-3 flex flex-col justify-between gap-1 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-nivel-card="A">
-                  <input type="radio" name="nivel_wcag_step1" value="A" class="sr-only peer">
-                  <span class="font-bold text-puc-tinta flex items-center gap-1.5">
-                    <span>Nível A</span>
-                  </span>
-                  <span class="text-xs text-puc-apoio leading-snug">Mínimo. Não exige contraste.</span>
-                </label>
-                <label class="nivel-wcag-card min-h-[44px] cursor-pointer rounded-xl border-2 p-3 flex flex-col justify-between gap-1 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-nivel-card="AA">
-                  <input type="radio" name="nivel_wcag_step1" value="AA" class="sr-only peer" checked>
-                  <span class="font-bold text-puc-tinta flex items-center justify-between gap-1">
-                    <span>Nível AA</span>
-                    <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-puc-suave text-puc-vinho">Recomendado</span>
-                  </span>
-                  <span class="text-xs text-puc-apoio leading-snug">Padrão exigido pela ABNT NBR 17225 e pela LBI.</span>
-                </label>
-                <label class="nivel-wcag-card min-h-[44px] cursor-pointer rounded-xl border-2 p-3 flex flex-col justify-between gap-1 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-nivel-card="AAA">
-                  <input type="radio" name="nivel_wcag_step1" value="AAA" class="sr-only peer">
-                  <span class="font-bold text-puc-tinta flex items-center gap-1.5">
-                    <span>Nível AAA</span>
-                  </span>
-                  <span class="text-xs text-puc-apoio leading-snug">Reforçado: mais contraste, espaçamento e linguagem simples. Pode exigir dividir slides.</span>
-                </label>
-              </div>
-              <p class="text-xs text-puc-apoio">
-                Tamanhos de fonte são recomendação do Lúmen para projeção; a WCAG não fixa tamanho.
-              </p>
             </div>
           </div>
 

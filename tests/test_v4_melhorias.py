@@ -110,7 +110,8 @@ def test_2_2_links_biblioteca_pucpr():
     for titulo in refs_reais:
         url = analisador.gerar_url_busca_biblioteca(titulo)
         assert url is not None
-        assert url.startswith("https://pergamum-biblioteca.pucpr.br/?termo=")
+        assert url.startswith("https://pergamum-biblioteca.pucpr.br/pesquisa_geral?for=LIVRE&q=")
+        assert url.endswith("&page=1&perPage=20")
         assert " " not in url
 
     # Títulos inválidos ou genéricos não geram link quebrado
