@@ -53,6 +53,7 @@ PUBLIC = BASE_DIR / "public"
 SAIDA_DIR = BASE_DIR / "saida"
 LOGO_DIR = BASE_DIR / "logo"
 EXEMPLO_JSON = BASE_DIR / "exemplos" / "resposta_exemplo.json"
+EXEMPLO_PPTX = BASE_DIR / "exemplos" / "Aula04_Seguranca_e_Privacidade_2021.pptx"
 SAIDA_DIR.mkdir(parents=True, exist_ok=True)
 db.inicializar_db()
 
@@ -97,6 +98,7 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
                 verificacao_manual = True
 
     imagem_local = ilustrador.resolver_caminho_ilustracao(slide.ilustracao_url)
+    imagem_adicionada = bool(slide.ilustracao_url and imagem_local)
     alt_final = slide.ilustracao_alt or ""
     if not imagem_local and slide.imagens_originais:
         for img in slide.imagens_originais:
@@ -119,6 +121,7 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
         "verificacao_manual": verificacao_manual,
         "referencias": referencias,
         "imagem_path": str(imagem_local) if imagem_local else None,
+        "imagem_adicionada": imagem_adicionada,
         "alt_text": alt_final,
         "tamanho_titulo_pt": slide.tamanho_titulo_pt,
         "tamanho_corpo_pt": slide.tamanho_corpo_pt,
@@ -310,6 +313,8 @@ def _gerar_bytes_deck(
     sessao_dir = SAIDA_DIR / "sessoes" / sessao_id
     orig_pptx = sessao_dir / f"original_{deck_id}.pptx"
     orig_pdf = sessao_dir / f"original_{deck_id}.pdf"
+    if not orig_pptx.is_file() and sessao_id == "demo-pucpr-2026" and deck_id == "deck-1" and EXEMPLO_PPTX.is_file():
+        orig_pptx = EXEMPLO_PPTX
 
     if preservar_design and orig_pptx.is_file():
         return atualizar_pptx_preservando_design_bytes(orig_pptx, slides_dicts)
@@ -573,12 +578,14 @@ async def upload_imagem_slide(
     ext = Path(imagem.filename or "img.png").suffix.lower()
     if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
         raise HTTPException(400, "Formato inválido. Envie PNG, JPG ou WEBP.")
-    pasta = SAIDA_DIR / "sessoes" / sessao_id
+    sessao_segura = ilustrador._slug_seguro(sessao_id)
+    slide_seguro = ilustrador._slug_seguro(slide_id)
+    pasta = SAIDA_DIR / "sessoes" / sessao_segura
     pasta.mkdir(parents=True, exist_ok=True)
-    nome = f"custom_{slide_id}_{uuid.uuid4().hex[:6]}{ext}"
+    nome = f"custom_{slide_seguro}_{uuid.uuid4().hex[:6]}{ext}"
     destino = pasta / nome
     destino.write_bytes(await imagem.read())
-    url = f"/saida/sessoes/{sessao_id}/{nome}"
+    url = f"/saida/sessoes/{sessao_segura}/{nome}"
     return IlustrarResponse(
         slide_id=slide_id,
         ilustracao_url=url,

@@ -49,6 +49,39 @@
     details[open] .chevron-rot { transform: rotate(180deg); }
     .chevron-rot { transition: transform 150ms ease; }
     svg.lucide { width: 16px; height: 16px; stroke-width: 1.75; flex-shrink: 0; }
+    .slide-nav-item { position: relative; cursor: grab; }
+    .slide-nav-item:active { cursor: grabbing; }
+    .slide-nav-item.is-dragging { opacity: 0.35; background: #F4F4F5; outline: 1px dashed #A1A1AA; }
+    .slide-nav-item.drop-before::before,
+    .slide-nav-item.drop-after::after {
+      content: "";
+      position: absolute;
+      left: 10px;
+      right: 10px;
+      height: 2.5px;
+      background: #8A1538;
+      border-radius: 9999px;
+      pointer-events: none;
+      z-index: 20;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.9);
+    }
+    .slide-nav-item.drop-before::before { top: -3px; }
+    .slide-nav-item.drop-after::after { bottom: -3px; }
+    .slide-nav-item.drop-before::after,
+    .slide-nav-item.drop-after::before {
+      content: "";
+      position: absolute;
+      left: 6px;
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      background: #8A1538;
+      border: 1.5px solid #FFFFFF;
+      pointer-events: none;
+      z-index: 21;
+    }
+    .slide-nav-item.drop-before::after { top: -5.5px; }
+    .slide-nav-item.drop-after::before { bottom: -5.5px; }
   </style>
 </head>
 <body class="min-h-screen flex flex-col antialiased">
@@ -405,19 +438,90 @@
             </button>
           </div>
 
+          <!-- Controles de visualização dos painéis do slide -->
+          <div id="barra-visualizacao-slide" class="flex flex-wrap items-center justify-between gap-3 py-2 px-3 rounded-xl bg-puc-papel border border-zinc-200">
+            <span class="text-xs font-semibold text-puc-apoio">Visualização</span>
+            <div class="inline-flex flex-wrap items-center gap-1 rounded-lg bg-zinc-200/70 p-1" role="group" aria-label="Modo de visualização dos slides">
+              <button type="button" data-visao-slide="ambos" aria-pressed="true"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-puc-vinho">
+                <i data-lucide="columns-2"></i>
+                <span>Lado a lado</span>
+              </button>
+              <button type="button" data-visao-slide="original" aria-pressed="false"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-puc-vinho">
+                <i data-lucide="panel-left"></i>
+                <span>Só original</span>
+              </button>
+              <button type="button" data-visao-slide="atualizado" aria-pressed="false"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-puc-vinho">
+                <i data-lucide="panel-right"></i>
+                <span>Só atualizado</span>
+              </button>
+              <button type="button" data-visao-slide="nenhum" aria-pressed="false"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-puc-vinho">
+                <i data-lucide="eye-off"></i>
+                <span>Ocultar ambos</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Estado quando ambos os painéis estão ocultos -->
+          <div id="aviso-paineis-ocultos" class="hidden rounded-xl border border-zinc-200 bg-puc-papel px-4 py-3.5 flex flex-wrap items-center justify-between gap-3 text-sm">
+            <span class="text-puc-apoio">Versão original e proposta atualizada ocultas.</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" data-visao-slide="ambos" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-puc-vinho hover:bg-puc-escuro text-white transition">
+                Mostrar ambos
+              </button>
+              <button type="button" data-visao-slide="original" class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta transition">
+                Mostrar original
+              </button>
+              <button type="button" data-visao-slide="atualizado" class="px-3 py-1.5 rounded-lg text-xs font-semibold border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta transition">
+                Mostrar atualizado
+              </button>
+            </div>
+          </div>
+
           <!-- Comparação Original x Proposta (duas colunas separadas por espaço/divisor, sem cards aninhados) -->
-          <div class="grid grid-cols-1 xl:grid-cols-2 gap-8">
+          <div id="grade-comparacao-slide" class="grid grid-cols-1 xl:grid-cols-2 gap-8">
             <!-- Coluna 1: Original com destaque do que mudou -->
-            <div class="space-y-4">
-              <h4 class="text-base font-bold text-puc-tinta">Versão original</h4>
+            <div id="coluna-slide-original" class="space-y-4">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h4 class="text-base font-bold text-puc-tinta">Versão original</h4>
+                <div class="flex items-center gap-1">
+                  <button id="btn-expandir-original" type="button" aria-pressed="false" title="Expandir versão original"
+                    class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-puc-apoio hover:text-puc-tinta hover:bg-zinc-100 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-puc-vinho">
+                    <i data-lucide="maximize-2"></i>
+                    <span>Expandir</span>
+                  </button>
+                  <button id="btn-ocultar-original" type="button" title="Ocultar versão original"
+                    class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-puc-apoio hover:text-puc-tinta hover:bg-zinc-100 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-puc-vinho">
+                    <i data-lucide="eye-off"></i>
+                    <span>Ocultar</span>
+                  </button>
+                </div>
+              </div>
               <div id="painel-original-conteudo" class="space-y-3 text-sm prose-limit"></div>
             </div>
 
             <!-- Coluna 2: Proposta editável (Item 6: espaçamento consistente 8/16/24px + Item 9: fonte recomendada) -->
-            <div class="space-y-6 xl:border-l xl:border-zinc-200 xl:pl-8">
-              <div class="flex items-baseline justify-between gap-4">
-                <h4 class="text-base font-bold text-puc-vinho">Proposta atualizada (editável)</h4>
-                <span id="slide-decisao-texto" class="text-sm font-medium text-puc-apoio"></span>
+            <div id="coluna-slide-atualizado" class="space-y-6 xl:border-l xl:border-zinc-200 xl:pl-8">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-baseline gap-3">
+                  <h4 class="text-base font-bold text-puc-vinho">Proposta atualizada (editável)</h4>
+                  <span id="slide-decisao-texto" class="text-xs font-medium text-puc-apoio"></span>
+                </div>
+                <div class="flex items-center gap-1">
+                  <button id="btn-expandir-atualizado" type="button" aria-pressed="false" title="Expandir proposta atualizada"
+                    class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-puc-apoio hover:text-puc-tinta hover:bg-zinc-100 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-puc-vinho">
+                    <i data-lucide="maximize-2"></i>
+                    <span>Expandir</span>
+                  </button>
+                  <button id="btn-ocultar-atualizado" type="button" title="Ocultar proposta atualizada"
+                    class="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium text-puc-apoio hover:text-puc-tinta hover:bg-zinc-100 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-puc-vinho">
+                    <i data-lucide="eye-off"></i>
+                    <span>Ocultar</span>
+                  </button>
+                </div>
               </div>
 
               <div class="space-y-6">
@@ -470,12 +574,17 @@
               <!-- Pré-visualização ao vivo do slide com a fonte escolhida -->
               <div class="pt-3 space-y-2">
                 <span class="block text-sm font-semibold text-puc-tinta">Pré-visualização do slide</span>
-                <div id="preview-slide-ao-vivo" class="rounded-xl border border-zinc-300 bg-white p-5 aspect-[16/9] overflow-hidden flex flex-col justify-between">
-                  <div class="space-y-2.5 overflow-hidden">
-                    <div id="preview-slide-titulo" class="font-bold text-puc-vinho leading-tight"></div>
-                    <ul id="preview-slide-topicos" class="list-disc pl-5 space-y-1 text-puc-tinta leading-snug"></ul>
+                <div id="preview-slide-ao-vivo" class="rounded-xl border border-zinc-300 bg-white p-5 aspect-[16/9] overflow-hidden flex flex-col justify-between gap-2">
+                  <div id="preview-slide-titulo" class="font-bold text-puc-vinho leading-tight shrink-0"></div>
+                  <div class="flex-1 min-h-0 flex items-stretch gap-3 overflow-hidden">
+                    <div class="flex-1 min-w-0 overflow-hidden">
+                      <ul id="preview-slide-topicos" class="list-disc pl-5 space-y-1 text-puc-tinta leading-snug"></ul>
+                    </div>
+                    <div id="preview-slide-img-wrap" class="hidden w-[38%] shrink-0 flex items-center justify-center rounded-lg border border-zinc-200 bg-puc-papel p-1.5 overflow-hidden">
+                      <img id="preview-slide-img" src="" alt="" class="max-w-full max-h-full object-contain">
+                    </div>
                   </div>
-                  <div class="text-xs text-puc-apoio flex items-center justify-between pt-2 border-t border-zinc-100">
+                  <div class="text-xs text-puc-apoio flex items-center justify-between pt-2 border-t border-zinc-100 shrink-0">
                     <span>PUCPR · AtualizaAula</span>
                     <span id="preview-slide-escala"></span>
                   </div>
@@ -492,15 +601,20 @@
                       <i data-lucide="image-plus"></i>
                       Enviar imagem
                     </label>
-                    <button id="btn-gerar-ilustracao" type="button" class="inline-flex items-center gap-1.5 text-sm font-semibold text-puc-vinho hover:underline disabled:opacity-50">
-                      <i data-lucide="wand-2"></i>
-                      Gerar com IA
+                    <button id="btn-remover-imagem" type="button" class="hidden inline-flex items-center gap-1 text-sm font-medium text-red-700 hover:underline">
+                      <i data-lucide="trash-2"></i>
+                      Remover
                     </button>
                   </div>
                 </div>
-                <div id="preview-ilustracao" class="hidden space-y-1.5">
+                <div id="preview-ilustracao" class="hidden space-y-2">
                   <img id="img-ilustracao" src="" alt="" class="w-full max-h-48 object-contain rounded-lg border border-zinc-200 bg-puc-papel">
-                  <p id="alt-ilustracao" class="text-sm text-puc-apoio"></p>
+                  <div class="space-y-1">
+                    <label for="edit-ilustracao-alt" class="block text-xs font-semibold text-puc-apoio">Texto alternativo (acessibilidade / alt-text)</label>
+                    <input id="edit-ilustracao-alt" type="text" placeholder="Descreva a imagem para leitores de tela..."
+                      class="w-full rounded-lg border border-zinc-300 px-3 py-1.5 text-xs text-puc-tinta focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho">
+                  </div>
+                  <p id="alt-ilustracao" class="text-xs text-puc-apoio"></p>
                 </div>
               </div>
             </div>
@@ -654,8 +768,8 @@
             </div>
           </div>
 
-          <!-- Ações de Download (1 primária + 2 secundárias/terciárias) -->
-          <div class="pt-6 border-t border-zinc-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <!-- Ações de Download e Prévia -->
+          <div class="pt-6 border-t border-zinc-200 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
             <button id="btn-baixar-pptx" class="flex-1 inline-flex items-center justify-center gap-2 bg-puc-vinho hover:bg-puc-escuro text-white font-semibold py-3 px-5 rounded-xl text-sm transition">
               <i data-lucide="download"></i>
               Baixar apresentação PPTX
@@ -664,11 +778,15 @@
               <i data-lucide="play"></i>
               Apresentar
             </button>
+            <button id="btn-visualizar-relatorio" type="button" class="inline-flex items-center justify-center gap-2 border border-puc-vinho/40 bg-puc-suave hover:bg-puc-vinho/10 text-puc-vinho font-semibold py-3 px-5 rounded-xl text-sm transition">
+              <i data-lucide="external-link"></i>
+              Visualizar relatório
+            </button>
             <button id="btn-baixar-relatorio-html" class="inline-flex items-center justify-center gap-2 border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta font-semibold py-3 px-5 rounded-xl text-sm transition">
-              Relatório (HTML)
+              Baixar HTML
             </button>
             <button id="btn-baixar-relatorio-md" class="text-sm font-semibold text-puc-tinta hover:text-puc-vinho px-3 py-3 transition">
-              Relatório (MD)
+              Baixar MD
             </button>
           </div>
         </div>
@@ -875,6 +993,6 @@
     <span>Status</span>
   </button>
 
-  <script src="./app.js?v=10"></script>
+  <script src="./app.js?v=13"></script>
 </body>
 </html>

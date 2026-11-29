@@ -33,6 +33,7 @@ const state = {
   usandoPlanoReaproveitado: false,
   dragSlideIndex: null,
   filtroSidebar: "todos",
+  visibilidadeSlide: { original: true, atualizado: true },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1049,23 +1050,71 @@ window.moverSlide = function (idx, delta) {
   agendarAutoSave();
 };
 
-window.onDragStartSlide = function (idx) {
+function limparIndicadoresDragSlide() {
+  document.querySelectorAll("#lista-slides-nav .slide-nav-item").forEach((el) => {
+    el.classList.remove("drop-before", "drop-after", "is-dragging");
+  });
+}
+
+window.onDragStartSlide = function (e, idx) {
   state.dragSlideIndex = idx;
+  state.dragDropPos = null;
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", String(idx));
+  }
+  const el = e.currentTarget;
+  requestAnimationFrame(() => el.classList.add("is-dragging"));
 };
 
-window.onDragOverSlide = function (e) {
+window.onDragOverSlide = function (e, alvoIdx) {
   e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+  const origemIdx = state.dragSlideIndex;
+  if (origemIdx === null) return;
+
+  const el = e.currentTarget;
+  const rect = el.getBoundingClientRect();
+  const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+  state.dragDropPos = pos;
+
+  document.querySelectorAll("#lista-slides-nav .slide-nav-item").forEach((item) => {
+    item.classList.remove("drop-before", "drop-after");
+  });
+
+  // Evita mostrar linha quando soltar não mudaria a posição do slide
+  const destinoSimulado = pos === "after" ? alvoIdx + 1 : alvoIdx;
+  const semMudanca = destinoSimulado === origemIdx || destinoSimulado === origemIdx + 1;
+  if (!semMudanca) {
+    el.classList.add(pos === "before" ? "drop-before" : "drop-after");
+  }
 };
 
-window.onDropSlide = function (alvoIdx) {
-  const origemIdx = state.dragSlideIndex;
+window.onDragEndSlide = function () {
   state.dragSlideIndex = null;
+  state.dragDropPos = null;
+  limparIndicadoresDragSlide();
+};
+
+window.onDropSlide = function (e, alvoIdx) {
+  e.preventDefault();
+  const origemIdx = state.dragSlideIndex;
+  const pos = state.dragDropPos || "before";
+  state.dragSlideIndex = null;
+  state.dragDropPos = null;
+  limparIndicadoresDragSlide();
+
   const deck = currentDeck();
-  if (!deck || origemIdx === null || origemIdx === alvoIdx) return;
+  if (!deck || origemIdx === null) return;
+
+  let destino = pos === "after" ? alvoIdx + 1 : alvoIdx;
+  if (origemIdx < destino) destino -= 1;
+  if (destino === origemIdx || destino < 0 || destino >= deck.slides.length) return;
+
   const [movido] = deck.slides.splice(origemIdx, 1);
-  deck.slides.splice(alvoIdx, 0, movido);
+  deck.slides.splice(destino, 0, movido);
   renumerarSlides(deck);
-  state.slideIndex = alvoIdx;
+  state.slideIndex = destino;
   renderListaSlidesNav();
   renderSlideAtual();
   refreshIcons();
@@ -1198,12 +1247,16 @@ function renderListaSlidesNav() {
         const titDisplay = state.edicoes[k]?.titulo || s.sugerido.titulo || "Slide em branco";
         return `
           <div draggable="true"
-               ondragstart="onDragStartSlide(${idx})"
-               ondragover="onDragOverSlide(event)"
-               ondrop="onDropSlide(${idx})"
-               class="group flex items-center gap-1 rounded-lg transition ${active ? "bg-puc-suave" : "hover:bg-zinc-100"}">
+               ondragstart="onDragStartSlide(event, ${idx})"
+               ondragover="onDragOverSlide(event, ${idx})"
+               ondragend="onDragEndSlide()"
+               ondrop="onDropSlide(event, ${idx})"
+               class="slide-nav-item group flex items-center gap-1 rounded-lg transition ${active ? "bg-puc-suave" : "hover:bg-zinc-100"}">
+            <span class="pl-1.5 text-zinc-300 group-hover:text-zinc-500 transition shrink-0" aria-hidden="true" title="Arraste para reordenar">
+              <i data-lucide="grip-vertical"></i>
+            </span>
             <button type="button" onclick="selecionarSlide(${idx})"
-              class="flex-1 min-w-0 text-left px-2.5 py-2.5 flex items-center gap-2 ${active ? "text-puc-vinho font-semibold" : "text-puc-tinta"}">
+              class="flex-1 min-w-0 text-left px-1.5 py-2.5 flex items-center gap-2 ${active ? "text-puc-vinho font-semibold" : "text-puc-tinta"}">
               <span class="w-2 h-2 rounded-full shrink-0 ${st.corPonto}" title="${escapeHtml(st.texto)}"></span>
               <span class="text-sm text-puc-apoio shrink-0">${numTxt}</span>
               <span class="text-sm truncate flex-1">${escapeHtml(titDisplay)}</span>
@@ -1413,6 +1466,20 @@ function atualizarPreviewEVerificacaoLayout() {
   $("preview-slide-topicos").innerHTML = (ed.topicos || [])
     .map((t) => `<li>${escapeHtml(t)}</li>`)
     .join("");
+  const imgUrlPreview = slide.ilustracao_url || ((slide.original?.imagens || []).find((i) => i.url)?.url || null);
+  const imgAltPreview = slide.ilustracao_alt || ((slide.original?.imagens || []).find((i) => i.url)?.alt || "");
+  const previewImgWrap = $("preview-slide-img-wrap");
+  const previewImgEl = $("preview-slide-img");
+  if (previewImgWrap && previewImgEl) {
+    if (imgUrlPreview) {
+      previewImgWrap.classList.remove("hidden");
+      previewImgEl.src = imgUrlPreview;
+      previewImgEl.alt = imgAltPreview || "Imagem do slide";
+    } else {
+      previewImgWrap.classList.add("hidden");
+      previewImgEl.removeAttribute("src");
+    }
+  }
   $("preview-slide-escala").textContent = `Título ${f.tituloPt}pt · Corpo ${f.corpoPt}pt`;
 
   // Item 2.5: verifica transbordo em tempo real
@@ -1473,15 +1540,24 @@ function renderSlideAtual() {
 
   // Imagem do slide
   const prev = $("preview-ilustracao");
+  const btnRemoverImg = $("btn-remover-imagem");
+  const editAltImg = $("edit-ilustracao-alt");
   const imgUrlPreview = slide.ilustracao_url || ((slide.original?.imagens || []).find((i) => i.url)?.url || null);
   const imgAltPreview = slide.ilustracao_alt || ((slide.original?.imagens || []).find((i) => i.url)?.alt || "");
+  if (btnRemoverImg) {
+    btnRemoverImg.classList.toggle("hidden", !slide.ilustracao_url);
+  }
   if (imgUrlPreview) {
     prev.classList.remove("hidden");
     $("img-ilustracao").src = imgUrlPreview;
     $("img-ilustracao").alt = imgAltPreview || "Imagem do slide";
-    $("alt-ilustracao").textContent = imgAltPreview ? `Alt-text: ${imgAltPreview}` : "Imagem pronta para inclusão no PPTX.";
+    if (editAltImg) editAltImg.value = imgAltPreview;
+    $("alt-ilustracao").textContent = slide.ilustracao_url
+      ? "Imagem pronta para inclusão no PPTX (todos os modos de exportação)."
+      : "Imagem original do slide pronta para inclusão no PPTX.";
   } else {
     prev.classList.add("hidden");
+    if (editAltImg) editAltImg.value = "";
   }
 
   // Divulgação progressiva: 1) Alterações sugeridas (recolhida por padrão)
@@ -1806,10 +1882,12 @@ function setupStep2() {
     if (!file || !deck || !slide) return;
 
     try {
+      const k = slideKey(deck.deck_id, slide.id);
+      const ed = state.edicoes[k];
       const fd = new FormData();
       fd.append("sessao_id", state.analise.sessao_id);
       fd.append("slide_id", slide.id);
-      fd.append("alt_text", `Imagem inserida pelo professor para o slide ${slide.sugerido.titulo}`);
+      fd.append("alt_text", `Imagem inserida pelo professor para o slide ${ed?.titulo || slide.sugerido.titulo}`);
       fd.append("imagem", file);
 
       const res = await fetch("/api/upload-imagem", { method: "POST", body: fd });
@@ -1817,6 +1895,10 @@ function setupStep2() {
       if (!res.ok) throw new Error(data.detail || "Falha ao enviar imagem.");
       slide.ilustracao_url = data.ilustracao_url;
       slide.ilustracao_alt = data.ilustracao_alt;
+      if (state.decisoes[k] === "original") {
+        state.decisoes[k] = "aprovado";
+      }
+      renderListaSlidesNav();
       renderSlideAtual();
       refreshIcons();
       agendarAutoSave();
@@ -1828,42 +1910,26 @@ function setupStep2() {
     }
   });
 
-  $("btn-gerar-ilustracao").addEventListener("click", async () => {
+  $("btn-remover-imagem")?.addEventListener("click", () => {
     const deck = currentDeck();
     const slide = currentSlide();
     if (!deck || !slide) return;
-    const ed = state.edicoes[slideKey(deck.deck_id, slide.id)];
+    slide.ilustracao_url = null;
+    slide.ilustracao_alt = null;
+    renderSlideAtual();
+    refreshIcons();
+    agendarAutoSave();
+    showAlert("Imagem removida do slide.", "info");
+  });
 
-    const btn = $("btn-gerar-ilustracao");
-    btn.disabled = true;
-    btn.textContent = "Gerando…";
-    try {
-      const res = await fetch("/api/ilustrar", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessao_id: state.analise.sessao_id,
-          deck_id: deck.deck_id,
-          slide_id: slide.id,
-          titulo: ed.titulo,
-          topicos: ed.topicos,
-          tema: state.tema,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Falha ao gerar ilustração.");
-      slide.ilustracao_url = data.ilustracao_url;
-      slide.ilustracao_alt = data.ilustracao_alt;
-      renderSlideAtual();
-      refreshIcons();
-      agendarAutoSave();
-    } catch (err) {
-      showAlert(`Erro ao gerar ilustração: ${err.message}`, "error");
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = `<i data-lucide="wand-2"></i> Gerar com IA`;
-      refreshIcons();
-    }
+  $("edit-ilustracao-alt")?.addEventListener("input", (e) => {
+    const slide = currentSlide();
+    if (!slide) return;
+    slide.ilustracao_alt = e.target.value;
+    $("img-ilustracao").alt = e.target.value || "Imagem do slide";
+    const previewImgEl = $("preview-slide-img");
+    if (previewImgEl) previewImgEl.alt = e.target.value || "Imagem do slide";
+    agendarAutoSave();
   });
 
   $("btn-dividir-slide").addEventListener("click", async () => {
@@ -2169,22 +2235,65 @@ function setupStep3() {
     }, deck.nome_arquivo.replace(/\.(pptx|pdf)$/i, "") + "_atualizado.pptx");
   });
 
+  const buildRelatorioPayload = (deck, formato) => ({
+    sessao_id: state.analise.sessao_id,
+    deck_id: deck.deck_id,
+    nome_arquivo: deck.nome_arquivo,
+    formato,
+    score_acessibilidade_antes: deck.score_acessibilidade_antes,
+    cobertura_plano: state.analise.cobertura_plano,
+    slides: buildSlidesExportacao(deck),
+    solicitacoes_aquisicao: Object.values(state.solicitacoesAquisicao),
+  });
+
   const exportarRelatorio = (formato) => {
     const deck = currentDeck();
     if (!deck) return;
     const ext = formato === "html" ? "html" : "md";
-    baixarArquivo("/api/relatorio", {
-      sessao_id: state.analise.sessao_id,
-      deck_id: deck.deck_id,
-      nome_arquivo: deck.nome_arquivo,
-      formato,
-      score_acessibilidade_antes: deck.score_acessibilidade_antes,
-      cobertura_plano: state.analise.cobertura_plano,
-      slides: buildSlidesExportacao(deck),
-      solicitacoes_aquisicao: Object.values(state.solicitacoesAquisicao),
-    }, `relatorio_curadoria.${ext}`);
+    baixarArquivo("/api/relatorio", buildRelatorioPayload(deck, formato), `relatorio_curadoria.${ext}`);
   };
 
+  const visualizarRelatorioHtml = async () => {
+    const deck = currentDeck();
+    if (!deck) return;
+
+    // Abre a aba sincronamente no clique para não ser bloqueada pelo bloqueador de pop-ups
+    const aba = window.open("", "_blank");
+    if (aba) {
+      aba.document.write(
+        '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Gerando relatório…</title></head>' +
+        '<body style="font-family:system-ui,sans-serif;padding:2rem;color:#3f3f46;">Gerando prévia do Relatório de Curadoria…</body></html>'
+      );
+      aba.document.close();
+    }
+
+    try {
+      const res = await fetch("/api/relatorio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildRelatorioPayload(deck, "html")),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Falha ao gerar prévia do relatório.");
+      }
+      const html = await res.text();
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const blobUrl = URL.createObjectURL(blob);
+
+      if (aba && !aba.closed) {
+        aba.location.replace(blobUrl);
+      } else {
+        window.open(blobUrl, "_blank", "noopener");
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (e) {
+      if (aba && !aba.closed) aba.close();
+      showAlert(e.message || "Erro ao abrir prévia do relatório.");
+    }
+  };
+
+  $("btn-visualizar-relatorio")?.addEventListener("click", visualizarRelatorioHtml);
   $("btn-baixar-relatorio-html").addEventListener("click", () => exportarRelatorio("html"));
   $("btn-baixar-relatorio-md").addEventListener("click", () => exportarRelatorio("markdown"));
 }
@@ -2456,6 +2565,103 @@ function setupModais() {
   });
 }
 
+function modoVisualizacaoSlideAtual() {
+  const { original, atualizado } = state.visibilidadeSlide;
+  if (original && atualizado) return "ambos";
+  if (original) return "original";
+  if (atualizado) return "atualizado";
+  return "nenhum";
+}
+
+function aplicarVisibilidadePaineisSlide() {
+  const grade = $("grade-comparacao-slide");
+  const colOrig = $("coluna-slide-original");
+  const colAtual = $("coluna-slide-atualizado");
+  const avisoOcultos = $("aviso-paineis-ocultos");
+  if (!grade || !colOrig || !colAtual || !avisoOcultos) return;
+
+  const { original, atualizado } = state.visibilidadeSlide;
+  const modo = modoVisualizacaoSlideAtual();
+  const ambosVisiveis = original && atualizado;
+  const nenhumVisivel = !original && !atualizado;
+
+  grade.classList.toggle("hidden", nenhumVisivel);
+  grade.classList.toggle("xl:grid-cols-2", ambosVisiveis);
+  avisoOcultos.classList.toggle("hidden", !nenhumVisivel);
+
+  colOrig.classList.toggle("hidden", !original);
+  colAtual.classList.toggle("hidden", !atualizado);
+
+  // Remove divisor esquerdo quando a coluna atualizada ocupa toda a largura
+  colAtual.classList.toggle("xl:border-l", ambosVisiveis);
+  colAtual.classList.toggle("xl:border-zinc-200", ambosVisiveis);
+  colAtual.classList.toggle("xl:pl-8", ambosVisiveis);
+
+  // Atualiza estado dos botões segmentados da barra
+  document.querySelectorAll("#barra-visualizacao-slide [data-visao-slide]").forEach((btn) => {
+    const ativo = btn.dataset.visaoSlide === modo;
+    btn.setAttribute("aria-pressed", ativo ? "true" : "false");
+    btn.className = ativo
+      ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-white text-puc-tinta shadow-xs transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-puc-vinho"
+      : "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-puc-apoio hover:text-puc-tinta transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-puc-vinho";
+  });
+
+  // Atualiza rótulo/ícone dos botões Expandir em cada coluna
+  const btnExpOrig = $("btn-expandir-original");
+  if (btnExpOrig) {
+    const expOrig = modo === "original";
+    btnExpOrig.setAttribute("aria-pressed", expOrig ? "true" : "false");
+    btnExpOrig.title = expOrig ? "Voltar para lado a lado" : "Expandir versão original";
+    btnExpOrig.innerHTML = expOrig
+      ? `<i data-lucide="minimize-2"></i><span>Lado a lado</span>`
+      : `<i data-lucide="maximize-2"></i><span>Expandir</span>`;
+  }
+
+  const btnExpAtual = $("btn-expandir-atualizado");
+  if (btnExpAtual) {
+    const expAtual = modo === "atualizado";
+    btnExpAtual.setAttribute("aria-pressed", expAtual ? "true" : "false");
+    btnExpAtual.title = expAtual ? "Voltar para lado a lado" : "Expandir proposta atualizada";
+    btnExpAtual.innerHTML = expAtual
+      ? `<i data-lucide="minimize-2"></i><span>Lado a lado</span>`
+      : `<i data-lucide="maximize-2"></i><span>Expandir</span>`;
+  }
+
+  refreshIcons();
+}
+
+function definirVisaoSlide(modo) {
+  if (modo === "ambos") state.visibilidadeSlide = { original: true, atualizado: true };
+  else if (modo === "original") state.visibilidadeSlide = { original: true, atualizado: false };
+  else if (modo === "atualizado") state.visibilidadeSlide = { original: false, atualizado: true };
+  else state.visibilidadeSlide = { original: false, atualizado: false };
+  aplicarVisibilidadePaineisSlide();
+}
+
+function setupControlesVisualizacaoSlide() {
+  document.querySelectorAll("[data-visao-slide]").forEach((btn) => {
+    btn.addEventListener("click", () => definirVisaoSlide(btn.dataset.visaoSlide));
+  });
+
+  $("btn-expandir-original")?.addEventListener("click", () => {
+    definirVisaoSlide(modoVisualizacaoSlideAtual() === "original" ? "ambos" : "original");
+  });
+  $("btn-ocultar-original")?.addEventListener("click", () => {
+    state.visibilidadeSlide.original = false;
+    aplicarVisibilidadePaineisSlide();
+  });
+
+  $("btn-expandir-atualizado")?.addEventListener("click", () => {
+    definirVisaoSlide(modoVisualizacaoSlideAtual() === "atualizado" ? "ambos" : "atualizado");
+  });
+  $("btn-ocultar-atualizado")?.addEventListener("click", () => {
+    state.visibilidadeSlide.atualizado = false;
+    aplicarVisibilidadePaineisSlide();
+  });
+
+  aplicarVisibilidadePaineisSlide();
+}
+
 // ==================== BOOT ====================
 document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-step-btn]").forEach((btn) => {
@@ -2465,6 +2671,7 @@ document.addEventListener("DOMContentLoaded", () => {
   restaurarSessaoAuth();
   setupStep1();
   setupStep2();
+  setupControlesVisualizacaoSlide();
   setupStep3();
   setupModais();
   goToStep(1);
