@@ -954,6 +954,11 @@ def auditar_cobertura_plano(
         return None
 
     itens = list(dados.itens)
+    ids_reais = {s.id for d in decks for s in d.slides}
+    for item in itens:
+        if item.slide_sugerido_id and item.slide_sugerido_id not in ids_reais:
+            item.slide_sugerido_id = None
+
     deck_alvo = decks[0] if decks else None
     seq_novo = (len(deck_alvo.slides) + 1) if deck_alvo else 1
 

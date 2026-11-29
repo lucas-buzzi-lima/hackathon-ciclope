@@ -1183,9 +1183,51 @@ window.abrirItemCobertura = function (itemIdx, ev) {
     }
   }
 
-  // 2. Se o slide sugerido ainda não existe na lista, cria agora e abre direto no editor!
+  // 2. Antes de criar, procura slide novo já existente não vinculado a outro item cujo título compartilhe >=2 palavras (4+ letras)
   const deck = currentDeck();
   if (!deck) return;
+  const extrairPalavras4 = (txt) =>
+    new Set(
+      String(txt || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 4)
+    );
+  const palavrasTopico = extrairPalavras4(item.topico);
+  const idsUsados = new Set(
+    (cob?.itens || [])
+      .filter((it) => it !== item && it.slide_sugerido_id)
+      .map((it) => it.slide_sugerido_id)
+  );
+  if (palavrasTopico.size >= 2) {
+    const idxExistente = deck.slides.findIndex((s) => {
+      if (!s.eh_novo || idsUsados.has(s.id)) return false;
+      const kCand = slideKey(deck.deck_id, s.id);
+      const titCand = state.edicoes[kCand]?.titulo || s.sugerido?.titulo || "";
+      const palavrasTit = extrairPalavras4(titCand);
+      let comuns = 0;
+      palavrasTopico.forEach((p) => {
+        if (palavrasTit.has(p)) comuns++;
+      });
+      return comuns >= 2;
+    });
+    if (idxExistente >= 0) {
+      item.slide_sugerido_id = deck.slides[idxExistente].id;
+      state.slideIndex = idxExistente;
+      if (state.step !== 2) goToStep(2);
+      renderMatrizCobertura();
+      renderListaSlidesNav();
+      renderSlideAtual();
+      refreshIcons();
+      agendarAutoSave();
+      $("slide-header-bar").scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+  }
+
+  // 3. Se o slide sugerido ainda não existe na lista, cria como pendente e abre direto no editor
   const novoId = `s-cob-${Date.now().toString(36)}`;
   const novoSlide = {
     id: novoId,
@@ -1216,7 +1258,7 @@ window.abrirItemCobertura = function (itemIdx, ev) {
   item.slide_sugerido_id = novoId;
 
   const k = slideKey(deck.deck_id, novoId);
-  state.decisoes[k] = "aprovado";
+  state.decisoes[k] = "pendente";
   state.edicoes[k] = {
     titulo: novoSlide.sugerido.titulo,
     topicos: [...novoSlide.sugerido.topicos],
@@ -2317,15 +2359,29 @@ function setupStep2() {
   $("btn-aprovar-todos").addEventListener("click", () => {
     const deck = currentDeck();
     if (!deck) return;
+    let aprovados = 0;
     deck.slides.forEach((s) => {
-      state.decisoes[slideKey(deck.deck_id, s.id)] = "aprovado";
+      const k = slideKey(deck.deck_id, s.id);
+      if ((state.decisoes[k] || "pendente") === "pendente") {
+        state.decisoes[k] = "aprovado";
+        aprovados++;
+      }
     });
+    if (aprovados === 0) {
+      showToast("Não há slides pendentes para aprovar.", "info");
+      return;
+    }
     renderListaSlidesNav();
     renderSlideAtual();
     atualizarBotoesDecisaoSlide();
     refreshIcons();
     agendarAutoSave();
-    showToast("Todos os slides do deck foram aprovados.", "success");
+    showToast(
+      aprovados === 1
+        ? "1 slide pendente foi aprovado."
+        : `${aprovados} slides pendentes foram aprovados.`,
+      "success"
+    );
   });
 
   $("input-upload-imagem-slide").addEventListener("change", async (e) => {
