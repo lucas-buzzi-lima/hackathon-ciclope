@@ -28,7 +28,7 @@ Professores da PUCPR reutilizam apresentações (PPTX e PDF) de semestres anteri
 - Geração de vídeo (Omni) e transcrição de áudio.
 
 ## Como testar
-- Rodar os testes automatizados: `uv run python -m pytest -q` (34 testes cobrindo extração, WCAG, blindagem anti-alucinação, preservação de design PPTX/PDF, ETA, layout, links, login/SQLite e APIs).
+- Rodar os testes automatizados: `uv run python -m pytest -q` (40 testes cobrindo extração, WCAG, blindagem anti-alucinação, preservação de design PPTX/PDF, imagens/upload em slides, ETA, layout, links, login/SQLite e APIs).
 - Conferir conta Google e rótulo `participante`: `uv run python -m app.verificar`.
 - Subir o servidor: `uv run uvicorn app.server:app --reload --port 8000` e abrir `http://localhost:8000`.
 - Fluxo rápido de demonstração:
