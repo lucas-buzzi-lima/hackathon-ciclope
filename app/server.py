@@ -59,7 +59,7 @@ EXEMPLO_PPTX = BASE_DIR / "exemplos" / "Aula04_Seguranca_e_Privacidade_2021.pptx
 SAIDA_DIR.mkdir(parents=True, exist_ok=True)
 db.inicializar_db()
 
-app = FastAPI(title="AtualizaAula — Hackathon IA PUCPR")
+app = FastAPI(title="Lúmen — Hackathon IA PUCPR")
 
 
 # --------------------------------------------------------------------------- auth helper
@@ -369,7 +369,7 @@ def _gerar_bytes_deck(
         slides=slides_dicts,
         tema_id=tema,
         titulo_apresentacao=titulo_capa or "Apresentação Atualizada",
-        subtitulo_apresentacao="Atualizada com AtualizaAula · PUCPR",
+        subtitulo_apresentacao="Atualizada com Lúmen · PUCPR",
         nome_materia=nome_materia,
         nome_professor=nome_professor,
         turma_codigo=turma_codigo,
@@ -477,7 +477,7 @@ def exportar_multiplos_decks(req: ExportarMultiplosRequest):
                 slides=slides_consolidados,
                 tema_id=req.tema,
                 titulo_apresentacao=req.nome_materia or "Apresentação Consolidada",
-                subtitulo_apresentacao="Atualizada com AtualizaAula · PUCPR",
+                subtitulo_apresentacao="Atualizada com Lúmen · PUCPR",
                 nome_materia=req.nome_materia,
                 nome_professor=req.nome_professor,
                 turma_codigo=req.turma_codigo,

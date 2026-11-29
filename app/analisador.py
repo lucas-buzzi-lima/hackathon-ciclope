@@ -9,7 +9,10 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
+import os
+from pathlib import Path
 import re
+import threading
 import unicodedata
 import uuid
 from typing import Any, Callable
@@ -49,6 +52,7 @@ logger = logging.getLogger(__name__)
 _MAX_SLIDES_POR_LOTE = 8
 _MAX_TENTATIVAS_IA = 2
 _URL_RE = re.compile(r"https?://[^\s<>\"'\)\]]+", re.IGNORECASE)
+_ESTADO_BUSCA_LOCAL = threading.local()
 
 
 # --------------------------------------------------------------------------- schemas internos de resposta da IA
@@ -367,24 +371,17 @@ def _chamar_gemini_com_grounding(
     """Chama `ia.cliente()` respeitando `ia.config` (rótulo participante) e limite de tentativas."""
     cli = ia.cliente()
     modelo = ia.MODELOS["texto"]
+    _ESTADO_BUSCA_LOCAL.fallback_sem_busca = False
 
     tentativas: list[dict[str, Any]] = []
     if usar_grounding:
-        tentativas.append(
-            {
-                "tools": [types.Tool(google_search=types.GoogleSearch())],
-                "response_mime_type": "application/json",
-            }
-        )
-        tentativas.append(
-            {
-                "tools": [types.Tool(google_search=types.GoogleSearch())],
-            }
-        )
+        # H1: Google Search + response_mime_type="application/json" juntos retornam grounding_chunks=null no Vertex AI.
+        # Mantemos a tentativa com busca SEM response_mime_type (_extrair_json extrai o JSON mesmo com texto ao redor).
+        tentativas.append({"tools": [types.Tool(google_search=types.GoogleSearch())]})
     tentativas.append({"response_mime_type": "application/json"})
 
     ultimo_erro: Exception | None = None
-    for opcoes in tentativas[:_MAX_TENTATIVAS_IA + (1 if usar_grounding else 0)]:
+    for opcoes in tentativas[:_MAX_TENTATIVAS_IA]:
         try:
             resp = cli.models.generate_content(
                 model=modelo,
@@ -398,7 +395,42 @@ def _chamar_gemini_com_grounding(
             texto = ia.texto_da_resposta(resp)
             if not texto.strip():
                 raise ValueError("Resposta vazia do Gemini.")
-            grounding = extrair_fontes_grounding(resp)
+            usou_busca = "tools" in opcoes
+            _ESTADO_BUSCA_LOCAL.fallback_sem_busca = bool(usar_grounding and not usou_busca)
+            cands = getattr(resp, "candidates", None) or []
+            meta0 = getattr(cands[0], "grounding_metadata", None) if cands else None
+            n_chunks = len(getattr(meta0, "grounding_chunks", None) or []) if meta0 else 0
+            n_supports = len(getattr(meta0, "grounding_supports", None) or []) if meta0 else 0
+            logger.info(
+                "Gemini respondeu na tentativa %s | grounding_chunks=%d | grounding_supports=%d",
+                list(opcoes.keys()),
+                n_chunks,
+                n_supports,
+            )
+            if os.getenv("ATUALIZAAULA_SALVAR_GROUNDING") == "1":
+                try:
+                    dest_diag = Path(__file__).resolve().parent.parent / "saida" / "diagnostico_grounding.json"
+                    dest_diag.parent.mkdir(parents=True, exist_ok=True)
+                    meta_dump = (
+                        meta0.model_dump(mode="json")
+                        if meta0 is not None and hasattr(meta0, "model_dump")
+                        else None
+                    )
+                    dest_diag.write_text(
+                        json.dumps(
+                            {
+                                "tentativa_opcoes": list(opcoes.keys()),
+                                "texto": texto,
+                                "grounding_metadata": meta_dump,
+                            },
+                            ensure_ascii=False,
+                            indent=2,
+                        ),
+                        encoding="utf-8",
+                    )
+                except Exception as exc_save:
+                    logger.warning("Falha ao salvar diagnostico_grounding.json: %s", exc_save)
+            grounding = extrair_fontes_grounding(resp) if usou_busca else {}
             return texto, grounding
         except Exception as exc:
             ultimo_erro = exc
@@ -605,6 +637,7 @@ def analisar_deck(
 
     slides_analisados: list[SlideAnalise] = []
     resumos_lotes: list[str] = []
+    algum_lote_sem_busca = False
 
     for i in range(0, len(slides_extraidos), _MAX_SLIDES_POR_LOTE):
         lote = slides_extraidos[i : i + _MAX_SLIDES_POR_LOTE]
@@ -614,8 +647,11 @@ def analisar_deck(
             on_progress(f"Analisando slides {inicio_n}–{fim_n} de {len(slides_extraidos)} ({nome_arquivo})", i)
         prompt = _montar_prompt_lote(lote, alertas_mapa, plano_ensino)
         lote_falhou_motivo: str | None = None
+        _ESTADO_BUSCA_LOCAL.fallback_sem_busca = False
         try:
             dados, urls_grounding = _chamar_e_validar_json(prompt, _LoteIASaida, usar_grounding=usar_grounding)
+            if getattr(_ESTADO_BUSCA_LOCAL, "fallback_sem_busca", False):
+                algum_lote_sem_busca = True
         except (json.JSONDecodeError, ValidationError, ValueError, RuntimeError) as exc:
             lote_falhou_motivo = "timeout" if isinstance(exc, RuntimeError) else "json"
             dados = _LoteIASaida(resumo_parcial="", slides=[])
@@ -667,6 +703,28 @@ def analisar_deck(
             fontes_blindadas = blindar_fontes(
                 item_ia.fontes, urls_grounding, urls_plano, texto_plano=plano_ensino
             )
+            aceitas_web = 0
+            rebaixadas_web = 0
+            for alt_orig, alt_bl in zip(item_ia.alteracoes, alts_blindadas):
+                for r_orig, r_bl in zip(alt_orig.referencias, alt_bl.referencias):
+                    if r_orig.tipo == "web_verificada":
+                        if r_bl.tipo == "web_verificada":
+                            aceitas_web += 1
+                        else:
+                            rebaixadas_web += 1
+            for r_orig, r_bl in zip(item_ia.fontes, fontes_blindadas):
+                if r_orig.tipo == "web_verificada":
+                    if r_bl.tipo == "web_verificada":
+                        aceitas_web += 1
+                    else:
+                        rebaixadas_web += 1
+            if aceitas_web or rebaixadas_web:
+                logger.info(
+                    "Blindagem web [%s]: aceitas=%d rebaixadas=%d",
+                    s.id,
+                    aceitas_web,
+                    rebaixadas_web,
+                )
 
             imagens_sugeridas = []
             for img in original.imagens:
@@ -711,6 +769,10 @@ def analisar_deck(
     resumo_geral = " ".join(resumos_lotes).strip() or (
         f"Analisados {len(slides_analisados)} slides com score inicial de acessibilidade {score_antes}/100."
     )
+    if algum_lote_sem_busca:
+        resumo_geral = (
+            f"{resumo_geral} A busca do Google não respondeu; as fontes web deste material precisam de conferência manual."
+        ).strip()
 
     return DeckAnalise(
         deck_id=deck_id,
@@ -938,8 +1000,10 @@ Responda EXCLUSIVAMENTE em JSON:
     texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
     dados = _AquisicaoIASaida.model_validate(_extrair_json(texto_resp))
 
-    url_norm = _normalizar_url(dados.url_aquisicao)
-    url_valida = url_norm if url_norm in urls_grounding else None
+    url_orig = (dados.url_aquisicao or "").strip().rstrip(".,;)") or None
+    url_norm = _normalizar_url(url_orig)
+    grounding_set = {_normalizar_url(u) or u for u in urls_grounding.keys()}
+    url_valida = url_orig if _url_permitida(url_norm, grounding_set, set()) else None
     verificada = bool(url_valida)
 
     onde = dados.onde_adquirir.strip()

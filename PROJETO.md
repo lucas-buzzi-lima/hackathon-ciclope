@@ -1,4 +1,4 @@
-# AtualizaAula — Curadoria de Materiais Didáticos (PUCPR)
+# Lúmen — Curadoria de Materiais Didáticos (PUCPR)
 
 ## Problema e público
 Professores da PUCPR reutilizam apresentações (PPTX e PDF) de semestres anteriores sem uma forma rápida de auditar se o material ainda cobre 100% do Plano de Ensino vigente, se há dados/normas/tecnologias defasados, links quebrados ou barreiras de acessibilidade (fonte pequena, baixo contraste, excesso de texto, transbordo em projeção, imagens sem alt-text). Fazer essa curadoria e redesenhar dezenas de slides manualmente consome horas a cada semestre.
@@ -28,7 +28,7 @@ Professores da PUCPR reutilizam apresentações (PPTX e PDF) de semestres anteri
 - Geração de vídeo (Omni) e transcrição de áudio.
 
 ## Como testar
-- Rodar os testes automatizados: `uv run python -m pytest -q` (153 testes cobrindo extração, WCAG por tamanho de texto, blindagem anti-alucinação e grounding, preservação de design PPTX/PDF, imagens/upload em slides, ETA, layout, links, login/Meu perfil/SQLite, referências detalhadas e APIs).
+- Rodar os testes automatizados: `uv run python -m pytest -q` (157 testes cobrindo extração, WCAG por tamanho de texto, blindagem anti-alucinação e grounding, preservação de design PPTX/PDF, imagens/upload em slides, ETA, layout, links, login/Meu perfil/SQLite, referências detalhadas e APIs).
 - Conferir conta Google e rótulo `participante`: `uv run python -m app.verificar`.
 - Subir o servidor: `uv run uvicorn app.server:app --reload --port 8000` e abrir `http://localhost:8000`.
 - Fluxo rápido de demonstração:

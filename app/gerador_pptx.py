@@ -193,7 +193,10 @@ def _formatar_notas(slide_dados: dict) -> str:
                 titulo = (ref.get("titulo") or ref.get("fonte") or "Fonte").strip()
                 url = (ref.get("url") or "").strip()
                 tipo = str(ref.get("tipo") or "").strip()
+                trecho = str(ref.get("trecho_evidencia") or "").strip()
                 item_txt = f"{titulo} — {url}" if url else titulo
+                if trecho:
+                    item_txt = f"{item_txt} | Trecho: {trecho}"
                 if tipo == "verificacao_manual":
                     a_conferir.append(f"{item_txt} ({cab})")
                 else:

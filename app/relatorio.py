@@ -95,8 +95,11 @@ def _formatar_referencias_md(referencias: list, indent: str = "  ") -> list[str]
             titulo = str(ref.get("titulo") or ref.get("fonte") or "Fonte").strip()
             url = str(ref.get("url") or "").strip()
             tipo = str(ref.get("tipo") or "").strip()
+            trecho = str(ref.get("trecho_evidencia") or "").strip()
             sufixo = " _(a conferir manualmente)_" if tipo == "verificacao_manual" else ""
             linhas.append(f"{indent}- [{titulo}]({url}){sufixo}" if url else f"{indent}- {titulo}{sufixo}")
+            if trecho:
+                linhas.append(f"{indent}  - Trecho usado como evidência: {trecho}")
         else:
             linhas.append(f"{indent}- {str(ref).strip()}")
     return linhas
@@ -104,7 +107,7 @@ def _formatar_referencias_md(referencias: list, indent: str = "  ") -> list[str]
 
 def gerar_relatorio_markdown(dados: dict) -> str:
     """Gera o Relatório de Curadoria completo em formato Markdown."""
-    titulo = str(dados.get("titulo") or "Relatório de Curadoria — AtualizaAula")
+    titulo = str(dados.get("titulo") or "Relatório de Curadoria — Lúmen")
     tema = str(dados.get("tema") or "academico_pucpr")
     matriz = dados.get("matriz_cobertura") or {}
     cobertura_pct = matriz.get("percentual_cobertura", 0)
@@ -231,11 +234,17 @@ def _render_refs_html(refs: list) -> str:
             r_titulo = escape(str(ref.get("titulo") or ref.get("fonte") or "Fonte"))
             r_url = _url_segura_html(str(ref.get("url") or ""))
             r_tipo = str(ref.get("tipo") or "").strip()
+            r_trecho = str(ref.get("trecho_evidencia") or "").strip()
             tag_manual = " <em>(a conferir manualmente)</em>" if r_tipo == "verificacao_manual" else ""
+            trecho_html = (
+                f"<br /><small><strong>Trecho usado como evidência:</strong> {escape(r_trecho)}</small>"
+                if r_trecho
+                else ""
+            )
             if r_url:
-                itens += f"<li><a href='{escape(r_url)}' target='_blank' rel='noopener'>{r_titulo}</a>{tag_manual}</li>"
+                itens += f"<li><a href='{escape(r_url)}' target='_blank' rel='noopener'>{r_titulo}</a>{tag_manual}{trecho_html}</li>"
             else:
-                itens += f"<li>{r_titulo}{tag_manual}</li>"
+                itens += f"<li>{r_titulo}{tag_manual}{trecho_html}</li>"
         else:
             itens += f"<li>{escape(str(ref))}</li>"
     return f"<ul>{itens}</ul>" if itens else ""
@@ -243,7 +252,7 @@ def _render_refs_html(refs: list) -> str:
 
 def gerar_relatorio_html(dados: dict) -> str:
     """Gera o Relatório de Curadoria completo em HTML autocontido."""
-    titulo = escape(str(dados.get("titulo") or "Relatório de Curadoria — AtualizaAula"))
+    titulo = escape(str(dados.get("titulo") or "Relatório de Curadoria — Lúmen"))
     tema = escape(str(dados.get("tema") or "academico_pucpr"))
     matriz = dados.get("matriz_cobertura") or {}
     cobertura_pct = escape(str(matriz.get("percentual_cobertura", 0)))

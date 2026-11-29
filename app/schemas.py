@@ -1,4 +1,4 @@
-"""Contrato compartilhado de dados (Pydantic v2) — AtualizaAula (Curadoria + Atualização).
+"""Contrato compartilhado de dados (Pydantic v2) — Lúmen (Curadoria + Atualização).
 
 Qualquer alteração neste arquivo deve ser combinada entre as 3 frentes
 (Arthur, André e Lucas) para manter compatibilidade sem conflitos.

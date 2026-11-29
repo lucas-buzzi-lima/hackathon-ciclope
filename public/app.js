@@ -1,4 +1,4 @@
-// AtualizaAula — Frontend limpo (Lucide SVG, 3 cores semânticas, divulgação progressiva,
+// Lúmen — Frontend limpo (Lucide SVG, 3 cores semânticas, divulgação progressiva,
 // progresso real com polling/ETA, Biblioteca PUCPR corrigida, controles de fonte + transbordo ao vivo)
 
 const LIMITE_LER_MAIS = 220;
@@ -1721,7 +1721,7 @@ function renderSlideAtual() {
                       ? `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer" class="text-puc-vinho font-semibold underline">${escapeHtml(r.titulo)}</a>`
                       : `<span class="font-semibold">${escapeHtml(r.titulo)}</span>`
                     }
-                    ${r.trecho_evidencia ? `<span class="block text-puc-apoio italic mt-0.5">"${escapeHtml(r.trecho_evidencia)}"</span>` : ""}
+                    ${r.trecho_evidencia ? `<span class="block text-puc-apoio mt-0.5"><strong class="font-medium text-puc-tinta">Trecho usado como evidência:</strong> ${escapeHtml(r.trecho_evidencia)}</span>` : ""}
                   </li>
                 `;
               }).join("")}
@@ -1893,7 +1893,7 @@ function renderReferenciaItem(ref, altId, refIdx, usos = []) {
         ${acaoBibHtml}
       </div>
       ${usosHtml}
-      ${ref.trecho_evidencia ? `<p class="text-puc-apoio italic">"${renderTextoExpansivel(ref.trecho_evidencia)}"</p>` : ""}
+      ${ref.trecho_evidencia ? `<p class="text-puc-apoio"><strong class="font-medium text-puc-tinta">Trecho usado como evidência:</strong> ${renderTextoExpansivel(ref.trecho_evidencia)}</p>` : ""}
       ${botoesHtml}
     </div>
   `;

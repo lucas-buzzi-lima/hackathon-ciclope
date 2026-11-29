@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'\]\)]+", re.IGNORECASE)
 _HEADERS = {
-    "User-Agent": "Mozilla/5.0 (compatible; AtualizaAula-LinkChecker/1.0; +https://pucpr.br)"
+    "User-Agent": "Mozilla/5.0 (compatible; Lumen-LinkChecker/1.0; +https://pucpr.br)"
 }
 
 
