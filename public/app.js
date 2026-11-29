@@ -966,8 +966,11 @@ function renderMatrizCobertura() {
   }
   card.classList.remove("hidden");
 
+  const txtCob = cob.cobertos <= 1 ? "coberto" : "cobertos";
+  const txtPar = cob.parciais <= 1 ? "parcial" : "parciais";
+  const txtAus = cob.ausentes <= 1 ? "ausente" : "ausentes";
   $("cobertura-resumo-texto").textContent =
-    `${cob.percentual_cobertura}% · ${cob.cobertos} cobertos · ${cob.parciais} parciais · ${cob.ausentes} ausentes`;
+    `${cob.percentual_cobertura}% · ${cob.cobertos} ${txtCob} · ${cob.parciais} ${txtPar} · ${cob.ausentes} ${txtAus}`;
   $("cobertura-barra").style.width = `${cob.percentual_cobertura}%`;
 
   const corStatus = {
@@ -1813,8 +1816,15 @@ function setupStep2() {
     state.decisoes[slideKey(deck.deck_id, slide.id)] = dec;
     renderListaSlidesNav();
     renderSlideAtual();
+    atualizarBotoesDecisaoSlide();
     refreshIcons();
     agendarAutoSave();
+    const msgDec = {
+      aprovado: "Proposta aprovada para este slide.",
+      original: "Versão original mantida para este slide.",
+      descartado: "Slide marcado para remoção do PPTX.",
+    };
+    showToast(msgDec[dec] || "Decisão atualizada.", dec === "descartado" ? "warn" : "success");
   };
 
   $("btn-decisao-aprovar").addEventListener("click", () => definirDecisao("aprovado"));
@@ -1829,9 +1839,10 @@ function setupStep2() {
     });
     renderListaSlidesNav();
     renderSlideAtual();
+    atualizarBotoesDecisaoSlide();
     refreshIcons();
     agendarAutoSave();
-    showAlert("Todos os slides do deck foram marcados como aprovados.", "success");
+    showToast("Todos os slides do deck foram aprovados.", "success");
   });
 
   $("input-upload-imagem-slide").addEventListener("change", async (e) => {
@@ -2285,7 +2296,7 @@ function setupModais() {
   };
   $("btn-abrir-login").addEventListener("click", () => abrirAuth("login"));
   $("btn-abrir-cadastro")?.addEventListener("click", () => abrirAuth("cadastro"));
-  $("btn-abrir-login-inline").addEventListener("click", () => abrirAuth("login"));
+  $("btn-abrir-login-inline")?.addEventListener("click", () => abrirAuth("login"));
   $("btn-fechar-modal-login").addEventListener("click", () => modalLogin.classList.add("hidden"));
   modalLogin.addEventListener("click", (e) => {
     if (e.target === modalLogin) modalLogin.classList.add("hidden");
@@ -2388,7 +2399,7 @@ function setupModais() {
     modalStatus.classList.remove("hidden");
   };
   $("btn-status-sistema").addEventListener("click", abrirStatus);
-  $("btn-footer-status").addEventListener("click", abrirStatus);
+  $("btn-footer-status")?.addEventListener("click", abrirStatus);
   $("btn-fechar-modal-status").addEventListener("click", () => modalStatus.classList.add("hidden"));
   modalStatus.addEventListener("click", (e) => {
     if (e.target === modalStatus) modalStatus.classList.add("hidden");
@@ -2492,6 +2503,205 @@ function setupControlesVisualizacaoSlide() {
   aplicarVisibilidadePaineisSlide();
 }
 
+function setupAcessibilidadeModaisETemas() {
+  const modalIds = ["modal-login", "modal-turma", "modal-status", "modal-aquisicao"];
+  let ultimoFocoAntesModal = null;
+
+  const observer = new MutationObserver((mutations) => {
+    mutations.forEach((m) => {
+      const modal = m.target;
+      const aberto = !modal.classList.contains("hidden");
+      if (aberto) {
+        if (document.activeElement && !modal.contains(document.activeElement)) {
+          ultimoFocoAntesModal = document.activeElement;
+        }
+        const primeiroFocavel = modal.querySelector(
+          'button:not([disabled]):not(.hidden), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), a[href]'
+        );
+        if (primeiroFocavel) {
+          requestAnimationFrame(() => primeiroFocavel.focus());
+        }
+      } else if (ultimoFocoAntesModal && document.contains(ultimoFocoAntesModal)) {
+        const aindaAberto = modalIds.some((id) => !$(id)?.classList.contains("hidden"));
+        if (!aindaAberto) {
+          const alvo = ultimoFocoAntesModal;
+          ultimoFocoAntesModal = null;
+          requestAnimationFrame(() => alvo.focus());
+        }
+      }
+    });
+  });
+
+  modalIds.forEach((id) => {
+    const el = $(id);
+    if (el) observer.observe(el, { attributes: true, attributeFilter: ["class"] });
+  });
+
+  // Fechar modal aberto com tecla Escape
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    for (let i = modalIds.length - 1; i >= 0; i--) {
+      const el = $(modalIds[i]);
+      if (el && !el.classList.contains("hidden")) {
+        el.classList.add("hidden");
+        e.preventDefault();
+        break;
+      }
+    }
+  });
+
+  // Seleção dos cards de tema pelo teclado (Tab + setas)
+  document.querySelectorAll('input[name="tema"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      if (radio.checked) {
+        state.tema = radio.value;
+        atualizarCardsTema();
+      }
+    });
+  });
+}
+
+function setupDropzonesUpload() {
+  const configurar = (dropzoneId, inputId, extensoesAceitas, multiplo) => {
+    const dz = $(dropzoneId);
+    const input = $(inputId);
+    if (!dz || !input) return;
+
+    const destacar = (ativo) => {
+      dz.classList.toggle("border-puc-vinho", ativo);
+      dz.classList.toggle("bg-puc-suave", ativo);
+      dz.classList.toggle("border-zinc-400", !ativo);
+      dz.classList.toggle("bg-puc-papel", !ativo);
+    };
+
+    ["dragenter", "dragover"].forEach((ev) => {
+      dz.addEventListener(ev, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        destacar(true);
+      });
+    });
+
+    ["dragleave", "drop"].forEach((ev) => {
+      dz.addEventListener(ev, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        destacar(false);
+      });
+    });
+
+    dz.addEventListener("drop", (e) => {
+      const arquivos = Array.from(e.dataTransfer?.files || []).filter((f) => {
+        const nome = (f.name || "").toLowerCase();
+        return extensoesAceitas.some((ext) => nome.endsWith(ext));
+      });
+      if (!arquivos.length) {
+        showAlert(`Formato inválido. Use: ${extensoesAceitas.join(", ")}.`, "error");
+        return;
+      }
+      const dt = new DataTransfer();
+      (multiplo ? arquivos : [arquivos[0]]).forEach((f) => dt.items.add(f));
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  };
+
+  configurar("dropzone-plano", "input-plano-arquivo", [".pdf", ".docx", ".txt"], false);
+  configurar("dropzone-decks", "input-decks", [".pptx", ".pdf"], true);
+}
+
+let _toastTimer = null;
+
+function showToast(msg, tipo = "info") {
+  const el = $("toast-feedback");
+  if (!el) return;
+  const estilos = {
+    success: "bg-emerald-950/95 text-white border-emerald-800",
+    warn: "bg-amber-950/95 text-amber-50 border-amber-800",
+    info: "bg-zinc-900/95 text-white border-zinc-700",
+  };
+  el.className = `fixed bottom-4 left-4 z-40 max-w-sm rounded-xl border px-4 py-2.5 text-sm font-medium shadow-lg backdrop-blur-xs transition ${estilos[tipo] || estilos.info}`;
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => el.classList.add("hidden"), 2600);
+}
+
+function atualizarBotoesDecisaoSlide() {
+  const deck = currentDeck();
+  const slide = currentSlide();
+  if (!deck || !slide) return;
+  const dec = state.decisoes[slideKey(deck.deck_id, slide.id)] || "aprovado";
+
+  const btnAprovar = $("btn-decisao-aprovar");
+  const btnOriginal = $("btn-decisao-original");
+  const btnDescartar = $("btn-decisao-descartar");
+
+  if (btnAprovar) {
+    const ativo = dec === "aprovado";
+    btnAprovar.setAttribute("aria-pressed", ativo ? "true" : "false");
+    btnAprovar.className = ativo
+      ? "inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-700 text-white ring-2 ring-emerald-700/30 ring-offset-1 transition"
+      : "inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 transition";
+  }
+  if (btnOriginal) {
+    const ativo = dec === "original";
+    btnOriginal.setAttribute("aria-pressed", ativo ? "true" : "false");
+    btnOriginal.className = ativo
+      ? "px-3.5 py-2 rounded-lg text-sm font-semibold bg-zinc-900 text-white ring-2 ring-zinc-900/25 ring-offset-1 transition"
+      : "px-3.5 py-2 rounded-lg text-sm font-semibold border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta transition";
+  }
+  if (btnDescartar) {
+    const ativo = dec === "descartado";
+    btnDescartar.setAttribute("aria-pressed", ativo ? "true" : "false");
+    btnDescartar.className = ativo
+      ? "px-3 py-2 rounded-lg text-sm font-semibold bg-red-700 text-white ring-2 ring-red-700/25 ring-offset-1 transition"
+      : "text-sm font-medium text-red-700 hover:underline px-2 py-2 transition";
+  }
+}
+
+function atualizarNavegacaoRodapeSlide() {
+  const deck = currentDeck();
+  const btnAnt = $("btn-slide-anterior");
+  const btnProx = $("btn-slide-proximo");
+  const ind = $("indicador-slide-rodape");
+  if (!deck || !btnAnt || !btnProx || !ind) return;
+
+  const total = deck.slides.length;
+  btnAnt.disabled = state.slideIndex <= 0;
+  btnProx.disabled = state.slideIndex >= total - 1;
+  ind.textContent = `Slide ${state.slideIndex + 1} de ${total}`;
+  atualizarBotoesDecisaoSlide();
+}
+
+function setupNavegacaoRodapeSlide() {
+  $("btn-slide-anterior")?.addEventListener("click", () => {
+    if (state.slideIndex > 0) {
+      window.selecionarSlide(state.slideIndex - 1);
+      atualizarNavegacaoRodapeSlide();
+      $("slide-header-bar")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  });
+  $("btn-slide-proximo")?.addEventListener("click", () => {
+    const deck = currentDeck();
+    if (deck && state.slideIndex < deck.slides.length - 1) {
+      window.selecionarSlide(state.slideIndex + 1);
+      atualizarNavegacaoRodapeSlide();
+      $("slide-header-bar")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  });
+
+  // Mantém o rodapé sincronizado sempre que o slide atual for re-renderizado
+  const badgeNum = $("slide-numero-badge");
+  if (badgeNum) {
+    new MutationObserver(() => atualizarNavegacaoRodapeSlide()).observe(badgeNum, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  }
+}
+
 // ==================== BOOT ====================
 document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-step-btn]").forEach((btn) => {
@@ -2500,10 +2710,13 @@ document.addEventListener("DOMContentLoaded", () => {
   carregarStatusSistema();
   restaurarSessaoAuth();
   setupStep1();
+  setupDropzonesUpload();
   setupStep2();
   setupControlesVisualizacaoSlide();
+  setupNavegacaoRodapeSlide();
   setupStep3();
   setupModais();
+  setupAcessibilidadeModaisETemas();
   goToStep(1);
   refreshIcons();
 });

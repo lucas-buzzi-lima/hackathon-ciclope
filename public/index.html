@@ -82,11 +82,33 @@
     }
     .slide-nav-item.drop-before::after { top: -5.5px; }
     .slide-nav-item.drop-after::before { bottom: -5.5px; }
+    button:focus-visible,
+    a:focus-visible,
+    summary:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+      outline: 2px solid #8A1538;
+      outline-offset: 2px;
+    }
+    header button:focus-visible,
+    header a:focus-visible {
+      outline: 2px solid #FFFFFF;
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
   </style>
 </head>
 <body class="min-h-screen flex flex-col antialiased">
   <!-- Cabeçalho Único Institucional PUCPR -->
-  <header class="sticky top-0 z-30 shadow-sm">
+  <header class="lg:sticky lg:top-0 z-30 shadow-sm">
     <div class="bg-puc-vinho text-white">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 grid grid-cols-1 lg:grid-cols-3 items-center gap-3">
         <!-- Esquerda: Logo maior + Curadoria de Materiais Didáticos -->
@@ -95,7 +117,7 @@
             <img src="/logo/pucpr_logo_branco.png" alt="PUCPR" class="h-11 sm:h-12 w-auto object-contain shrink-0">
             <div class="min-w-0">
               <span class="text-sm sm:text-base font-semibold text-white truncate block">Curadoria de Materiais Didáticos</span>
-              <span id="badge-autosave" class="hidden text-xs text-emerald-200 font-medium block"></span>
+              <span id="badge-autosave" role="status" aria-live="polite" class="hidden text-xs text-emerald-200 font-medium block"></span>
             </div>
           </div>
         </div>
@@ -133,7 +155,7 @@
 
   <!-- Conteúdo Principal -->
   <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
-    <div id="global-alert" class="hidden mb-6 rounded-xl border p-4 text-sm flex items-start justify-between gap-3">
+    <div id="global-alert" role="alert" aria-live="assertive" class="hidden mb-6 rounded-xl border p-4 text-sm flex items-start justify-between gap-3">
       <div id="global-alert-text" class="prose-limit"></div>
       <button onclick="document.getElementById('global-alert').classList.add('hidden')" class="text-sm font-semibold underline shrink-0">Fechar</button>
     </div>
@@ -141,17 +163,12 @@
     <!-- ==================== ETAPA 1: ENVIAR ==================== -->
     <section id="step-1" class="space-y-8">
       <!-- Barra de Turmas (Convite) -->
-      <div id="painel-turmas-convite" class="painel p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <p class="text-base font-semibold text-puc-tinta">Salve planos de ensino e revisões por matéria e turma</p>
-        <div class="flex flex-wrap items-center gap-3 shrink-0">
-          <button id="btn-demo-login-inline" type="button" class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta transition">
-            <i data-lucide="user-check"></i>
-            Entrar como Prof. Demo
-          </button>
-          <button id="btn-abrir-login-inline" type="button" class="text-sm font-semibold text-puc-vinho hover:underline px-2 py-2">
-            Login ou cadastro
-          </button>
-        </div>
+      <div id="painel-turmas-convite" class="painel px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <p class="text-sm sm:text-base font-semibold text-puc-tinta">Salve planos de ensino e revisões por matéria e turma</p>
+        <button id="btn-demo-login-inline" type="button" class="self-start sm:self-auto inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta transition shrink-0">
+          <i data-lucide="user-check"></i>
+          Entrar como Prof. Demo
+        </button>
       </div>
 
       <div class="prose-limit">
@@ -211,10 +228,10 @@
           </div>
 
           <div id="plano-upload-container" class="space-y-4">
-            <label class="flex flex-col items-center justify-center gap-1.5 border border-dashed border-zinc-400 hover:border-puc-vinho rounded-xl p-5 text-center cursor-pointer transition bg-puc-papel">
+            <label id="dropzone-plano" class="flex flex-col items-center justify-center gap-1.5 border border-dashed border-zinc-400 hover:border-puc-vinho rounded-xl p-5 text-center cursor-pointer transition bg-puc-papel">
               <input id="input-plano-arquivo" type="file" accept=".pdf,.docx,.txt" class="hidden">
               <i data-lucide="file-text" class="text-puc-vinho"></i>
-              <span class="text-sm font-semibold text-puc-tinta" id="label-plano-arquivo">Selecionar PDF ou DOCX do Plano de Ensino</span>
+              <span class="text-sm font-semibold text-puc-tinta" id="label-plano-arquivo">Arraste ou selecione PDF / DOCX do Plano de Ensino</span>
             </label>
 
             <div class="space-y-2">
@@ -249,10 +266,10 @@
 
             <!-- Modo A: Atualizar apresentação antiga -->
             <div id="painel-modo-atualizar" class="space-y-5">
-              <label class="flex flex-col items-center justify-center gap-1.5 border border-dashed border-zinc-400 hover:border-puc-vinho rounded-xl p-6 text-center cursor-pointer transition bg-puc-papel">
+              <label id="dropzone-decks" class="flex flex-col items-center justify-center gap-1.5 border border-dashed border-zinc-400 hover:border-puc-vinho rounded-xl p-6 text-center cursor-pointer transition bg-puc-papel">
                 <input id="input-decks" type="file" accept=".pptx,.pdf" multiple class="hidden">
                 <i data-lucide="upload" class="text-puc-vinho"></i>
-                <span class="text-sm font-semibold text-puc-tinta">Selecionar arquivos PPTX ou PDF</span>
+                <span class="text-sm font-semibold text-puc-tinta">Arraste ou selecione arquivos PPTX ou PDF</span>
               </label>
 
               <ul id="lista-decks-selecionados" class="divide-y divide-zinc-200 text-sm"></ul>
@@ -536,7 +553,7 @@
                     <input id="input-fonte-corpo" type="range" min="12" max="36" step="1" value="24" class="w-full accent-puc-vinho">
                   </div>
                 </div>
-                <p id="aviso-fonte-ilegivel" class="hidden text-sm text-amber-800 font-medium">
+                <p id="aviso-fonte-ilegivel" role="status" aria-live="polite" class="hidden text-sm text-amber-800 font-medium">
                   Pode ficar ilegível em projeção (mínimo recomendado: 18pt).
                 </p>
               </div>
@@ -555,7 +572,7 @@
                     </div>
                   </div>
                   <div class="text-xs text-puc-apoio flex items-center justify-between pt-2 border-t border-zinc-100 shrink-0">
-                    <span>PUCPR · AtualizaAula</span>
+                    <span>PUCPR · Curadoria</span>
                     <span id="preview-slide-escala"></span>
                   </div>
                 </div>
@@ -625,6 +642,19 @@
               <div id="painel-alertas-acessibilidade" class="pt-3 space-y-2 text-sm"></div>
             </details>
           </div>
+
+          <!-- Navegação rápida entre slides no rodapé do painel -->
+          <div id="nav-slide-rodape" class="pt-5 border-t border-zinc-200 flex items-center justify-between gap-3">
+            <button id="btn-slide-anterior" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-semibold border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta transition disabled:opacity-40 disabled:cursor-not-allowed">
+              <i data-lucide="arrow-left"></i>
+              <span>Slide anterior</span>
+            </button>
+            <span id="indicador-slide-rodape" class="text-sm font-medium text-puc-apoio"></span>
+            <button id="btn-slide-proximo" type="button" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-semibold border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta transition disabled:opacity-40 disabled:cursor-not-allowed">
+              <span>Próximo slide</span>
+              <i data-lucide="arrow-right"></i>
+            </button>
+          </div>
         </div>
       </div>
     </section>
@@ -670,28 +700,23 @@
           <div class="pt-6 border-t border-zinc-200 space-y-4">
             <h3 class="font-editorial text-xl font-bold text-puc-tinta">Visual da apresentação</h3>
 
-            <label id="label-preservar-design" class="flex items-start gap-3 p-4 rounded-xl border border-zinc-300 hover:border-puc-vinho cursor-pointer bg-puc-papel transition">
-              <input id="chk-preservar-design" type="checkbox" class="mt-1 h-4 w-4 accent-puc-vinho rounded">
-              <div>
-                <span class="font-semibold text-sm text-puc-tinta block">Manter o design original dos slides — alterar apenas o conteúdo</span>
-                <span id="desc-preservar-design" class="text-sm text-puc-apoio block mt-0.5">
-                  Preserva o layout original do PPTX ou fundo/logos do PDF, alterando apenas o conteúdo aprovado.
-                </span>
-              </div>
+            <label id="label-preservar-design" class="flex items-center gap-3 p-4 rounded-xl border border-zinc-300 hover:border-puc-vinho cursor-pointer bg-puc-papel transition">
+              <input id="chk-preservar-design" type="checkbox" class="h-4 w-4 accent-puc-vinho rounded">
+              <span class="font-semibold text-sm text-puc-tinta">Manter o design original dos slides — alterar apenas o conteúdo</span>
             </label>
 
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4" id="lista-temas">
-              <label class="tema-card cursor-pointer rounded-xl border-2 p-4 space-y-2.5 transition" data-tema="pucpr">
-                <input type="radio" name="tema" value="pucpr" class="hidden" checked>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4" id="lista-temas" role="radiogroup" aria-label="Tema visual do PPTX">
+              <label class="tema-card cursor-pointer rounded-xl border-2 p-4 space-y-2.5 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-tema="pucpr">
+                <input type="radio" name="tema" value="pucpr" class="sr-only peer" checked>
                 <div class="h-11 rounded-lg bg-puc-vinho flex items-center justify-between px-3">
                   <img src="/logo/pucpr_logo_branco.png" alt="PUCPR" class="h-5 w-auto">
-                  <span class="text-xs font-semibold text-puc-ouro">Institucional</span>
+                  <span class="text-xs font-semibold text-amber-200">Institucional</span>
                 </div>
                 <div class="font-semibold text-sm text-puc-tinta">Acadêmico PUCPR</div>
               </label>
 
-              <label class="tema-card cursor-pointer rounded-xl border-2 p-4 space-y-2.5 transition" data-tema="moderno_claro">
-                <input type="radio" name="tema" value="moderno_claro" class="hidden">
+              <label class="tema-card cursor-pointer rounded-xl border-2 p-4 space-y-2.5 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-tema="moderno_claro">
+                <input type="radio" name="tema" value="moderno_claro" class="sr-only peer">
                 <div class="h-11 rounded-lg bg-slate-100 border border-slate-300 flex items-center justify-between px-3">
                   <span class="text-slate-800 font-bold text-xs">Moderno</span>
                   <span class="text-xs font-semibold text-sky-700">Claro</span>
@@ -699,8 +724,8 @@
                 <div class="font-semibold text-sm text-puc-tinta">Moderno Claro</div>
               </label>
 
-              <label class="tema-card cursor-pointer rounded-xl border-2 p-4 space-y-2.5 transition" data-tema="alto_contraste">
-                <input type="radio" name="tema" value="alto_contraste" class="hidden">
+              <label class="tema-card cursor-pointer rounded-xl border-2 p-4 space-y-2.5 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-tema="alto_contraste">
+                <input type="radio" name="tema" value="alto_contraste" class="sr-only peer">
                 <div class="h-11 rounded-lg bg-black flex items-center justify-between px-3">
                   <span class="text-yellow-300 font-bold text-xs">WCAG AAA</span>
                   <span class="text-xs font-semibold text-white">Escuro</span>
@@ -761,24 +786,21 @@
   </main>
 
   <!-- Rodapé discreto em todas as páginas (Item 10) -->
-  <footer class="mt-12 border-t border-zinc-200 bg-white">
+  <footer class="mt-12 border-t border-zinc-200 bg-white pb-16 sm:pb-14">
     <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-sm text-puc-apoio">
       <div class="flex flex-wrap items-center gap-2">
-        <span class="font-editorial font-bold text-puc-tinta">AtualizaAula</span>
-        <span>·</span>
-        <span>PUCPR · Curadoria de Materiais Didáticos</span>
+        <span class="font-editorial font-bold text-puc-tinta">PUCPR · Curadoria de Materiais Didáticos</span>
         <span>·</span>
         <span>2026</span>
       </div>
       <div class="flex items-center gap-6">
         <a href="mailto:suporte.curadoria@pucpr.edu.br" class="hover:text-puc-vinho transition">Ajuda e contato</a>
-        <button id="btn-footer-status" type="button" class="hover:text-puc-vinho transition font-medium">Status do sistema</button>
       </div>
     </div>
   </footer>
 
   <!-- Overlay Bloqueante com Progresso Real e ETA Recalculado (Item 2.1) -->
-  <div id="overlay-analise" class="hidden fixed inset-0 z-50 bg-zinc-950/65 backdrop-blur-md flex items-center justify-center p-4">
+  <div id="overlay-analise" role="dialog" aria-modal="true" aria-labelledby="overlay-titulo" class="hidden fixed inset-0 z-50 bg-zinc-950/65 backdrop-blur-md flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-md w-full p-6 space-y-5">
       <div class="flex items-center gap-3">
         <div class="w-10 h-10 rounded-xl bg-puc-suave text-puc-vinho flex items-center justify-center shrink-0">
@@ -786,7 +808,7 @@
         </div>
         <div class="min-w-0">
           <h3 id="overlay-titulo" class="font-editorial font-bold text-puc-tinta text-xl leading-tight">Analisando materiais</h3>
-          <p id="analise-etapa-atual" class="text-sm text-puc-tinta font-medium mt-0.5 truncate">Preparando arquivos…</p>
+          <p id="analise-etapa-atual" role="status" aria-live="polite" class="text-sm text-puc-tinta font-medium mt-0.5 truncate">Preparando arquivos…</p>
         </div>
       </div>
 
@@ -803,12 +825,12 @@
   </div>
 
   <!-- Modal: Login / Cadastro -->
-  <div id="modal-login" class="hidden fixed inset-0 z-50 bg-zinc-950/55 backdrop-blur-sm flex items-center justify-center p-4">
+  <div id="modal-login" role="dialog" aria-modal="true" aria-labelledby="modal-login-titulo" class="hidden fixed inset-0 z-50 bg-zinc-950/55 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-md w-full p-6 space-y-5">
       <div class="flex items-center justify-between pb-3 border-b border-zinc-200">
         <div class="flex items-center gap-2.5">
           <img src="/logo/pucpr_cor.png" alt="PUCPR" class="h-6 w-auto">
-          <h3 class="font-editorial text-xl font-bold text-puc-tinta">Acesso do professor</h3>
+          <h3 id="modal-login-titulo" class="font-editorial text-xl font-bold text-puc-tinta">Acesso do professor</h3>
         </div>
         <button id="btn-fechar-modal-login" type="button" class="text-sm font-semibold text-puc-apoio hover:text-puc-tinta">Fechar</button>
       </div>
@@ -831,7 +853,7 @@
           <label for="auth-senha" class="block text-sm font-semibold text-puc-tinta mb-1">Senha</label>
           <input id="auth-senha" type="password" required minlength="4" placeholder="Mínimo 4 caracteres" class="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm">
         </div>
-        <p id="auth-erro" class="hidden text-sm text-red-700 font-medium"></p>
+        <p id="auth-erro" role="alert" aria-live="assertive" class="hidden text-sm text-red-700 font-medium"></p>
         <button id="btn-submit-auth" type="submit" class="w-full bg-puc-vinho hover:bg-puc-escuro text-white font-semibold py-2.5 rounded-xl text-sm transition">
           Entrar
         </button>
@@ -846,10 +868,10 @@
   </div>
 
   <!-- Modal: Nova Matéria / Turma -->
-  <div id="modal-turma" class="hidden fixed inset-0 z-50 bg-zinc-950/55 backdrop-blur-sm flex items-center justify-center p-4">
+  <div id="modal-turma" role="dialog" aria-modal="true" aria-labelledby="modal-turma-titulo" class="hidden fixed inset-0 z-50 bg-zinc-950/55 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-md w-full p-6 space-y-4">
       <div class="flex items-center justify-between pb-3 border-b border-zinc-200">
-        <h3 class="font-editorial text-xl font-bold text-puc-tinta">Nova matéria / turma</h3>
+        <h3 id="modal-turma-titulo" class="font-editorial text-xl font-bold text-puc-tinta">Nova matéria / turma</h3>
         <button id="btn-fechar-modal-turma" type="button" class="text-sm font-semibold text-puc-apoio hover:text-puc-tinta">Fechar</button>
       </div>
       <form id="form-nova-turma" class="space-y-3.5">
@@ -875,10 +897,10 @@
   </div>
 
   <!-- Modal: Status do Sistema -->
-  <div id="modal-status" class="hidden fixed inset-0 z-50 bg-zinc-950/50 backdrop-blur-sm flex items-center justify-center p-4">
+  <div id="modal-status" role="dialog" aria-modal="true" aria-labelledby="modal-status-titulo" class="hidden fixed inset-0 z-50 bg-zinc-950/50 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-lg w-full p-6 space-y-4">
       <div class="flex items-center justify-between pb-3 border-b border-zinc-200">
-        <h3 class="font-editorial text-xl font-bold text-puc-tinta">Status do sistema</h3>
+        <h3 id="modal-status-titulo" class="font-editorial text-xl font-bold text-puc-tinta">Status do sistema</h3>
         <button id="btn-fechar-modal-status" type="button" class="text-sm font-semibold text-puc-apoio hover:text-puc-tinta">Fechar</button>
       </div>
       <div id="lista-status-modulos" class="divide-y divide-zinc-200 text-sm"></div>
@@ -886,7 +908,7 @@
   </div>
 
   <!-- Modal: Solicitação de Aquisição (Biblioteca PUCPR) -->
-  <div id="modal-aquisicao" class="hidden fixed inset-0 z-50 bg-zinc-950/50 backdrop-blur-sm flex items-center justify-center p-4">
+  <div id="modal-aquisicao" role="dialog" aria-modal="true" aria-labelledby="modal-aq-titulo" class="hidden fixed inset-0 z-50 bg-zinc-950/50 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl border border-zinc-200 shadow-xl max-w-2xl w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
       <div class="flex items-start justify-between gap-3 pb-3 border-b border-zinc-200">
         <div>
@@ -926,6 +948,11 @@
         </div>
       </div>
     </div>
+  </div>
+
+  <!-- Toast discreto para ações rápidas -->
+  <div id="toast-feedback" role="status" aria-live="polite"
+    class="hidden fixed bottom-4 left-4 z-40 max-w-sm rounded-xl border px-4 py-2.5 text-sm font-medium shadow-lg backdrop-blur-xs transition">
   </div>
 
   <!-- Botão flutuante de Status na parte inferior direita -->
