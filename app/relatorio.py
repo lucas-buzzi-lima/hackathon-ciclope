@@ -10,10 +10,7 @@ try:
 except Exception:
     _CRITERIOS_EXT = None
 
-CRITERIOS_WCAG: list[dict[str, str]] = (
-    list(_CRITERIOS_EXT)
-    if _CRITERIOS_EXT
-    else [
+_CRITERIOS_FALLBACK: list[dict[str, str]] = [
         {
             "codigo": "1.1.1",
             "nome": "Conteúdo não textual (alt-text em imagens)",
@@ -133,8 +130,67 @@ CRITERIOS_WCAG: list[dict[str, str]] = (
             "verificacao": "manual",
             "checklist": "Revisar se siglas, jargões técnicos e fórmulas têm explicação clara para o perfil da turma.",
         },
-    ]
-)
+]
+
+
+def _normalizar_criterios_wcag(
+    ext: object,
+    fallback: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    """Normaliza CRITERIOS_WCAG externo (dict[str, CriterioWCAG] ou list[dict]) e completa com fallback."""
+    fallback_por_cod = {c["codigo"]: c for c in fallback}
+    resultado: list[dict[str, str]] = []
+    vistos: set[str] = set()
+
+    itens = list(ext.values()) if isinstance(ext, dict) else (list(ext) if isinstance(ext, (list, tuple)) else [])
+    for item in itens:
+        if isinstance(item, dict):
+            codigo = str(item.get("codigo") or item.get("id") or "").strip()
+            nome = str(item.get("nome") or item.get("nome_pt") or "").strip()
+            nivel = str(item.get("nivel") or "A").strip().upper()
+            verif_raw = str(item.get("verificacao") or "automatico").strip().lower()
+            se_aplica = item.get("se_aplica_a_slides", True)
+            checklist = str(item.get("checklist") or "").strip()
+        else:
+            codigo = str(getattr(item, "id", None) or getattr(item, "codigo", "") or "").strip()
+            nome = str(getattr(item, "nome_pt", None) or getattr(item, "nome", "") or "").strip()
+            nivel = str(getattr(item, "nivel", "A") or "A").strip().upper()
+            verif_raw = str(getattr(item, "verificacao", "automatico") or "automatico").strip().lower()
+            se_aplica = getattr(item, "se_aplica_a_slides", True)
+            checklist = str(getattr(item, "checklist", "") or "").strip()
+
+        if not codigo or codigo in vistos:
+            continue
+        if se_aplica is False or verif_raw == "nao_se_aplica":
+            verif = "nao_se_aplica"
+        elif verif_raw in ("automatica", "automatico", "ia"):
+            verif = "automatico"
+        else:
+            verif = "manual"
+
+        fb = fallback_por_cod.get(codigo)
+        if not checklist and fb:
+            checklist = fb.get("checklist", "")
+        resultado.append(
+            {
+                "codigo": codigo,
+                "nome": nome or (fb["nome"] if fb else codigo),
+                "nivel": nivel,
+                "verificacao": verif,
+                "checklist": checklist,
+            }
+        )
+        vistos.add(codigo)
+
+    for fb in fallback:
+        if fb["codigo"] not in vistos:
+            resultado.append(dict(fb))
+            vistos.add(fb["codigo"])
+
+    return resultado
+
+
+CRITERIOS_WCAG: list[dict[str, str]] = _normalizar_criterios_wcag(_CRITERIOS_EXT, _CRITERIOS_FALLBACK)
 
 _ORDEM_NIVEIS = {"A": 1, "AA": 2, "AAA": 3}
 

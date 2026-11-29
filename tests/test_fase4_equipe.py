@@ -248,7 +248,17 @@ def test_4_3_pptx_referencias_compartilhadas_e_exclusao_manual():
         if sh.has_text_frame
     )
     assert "Referências da Aula" in textos_ref_slides
-    assert "OWASP Top 10:2021 — https://owasp.org/Top10/ (slides 1 e 2)" in textos_ref_slides
+    assert "OWASP Top 10:2021 (slides 1 e 2)" in textos_ref_slides
+    hyperlinks_ref = [
+        run.hyperlink.address
+        for sl in list(prs.slides)[3:]
+        for sh in sl.shapes
+        if sh.has_text_frame
+        for p in sh.text_frame.paragraphs
+        for run in p.runs
+        if run.hyperlink and run.hyperlink.address
+    ]
+    assert "https://owasp.org/Top10/" in hyperlinks_ref
     assert "Estatística sem fonte verificada" not in textos_ref_slides
 
 

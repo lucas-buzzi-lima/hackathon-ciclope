@@ -186,10 +186,10 @@ def _preencher_core_properties(
 ) -> None:
     """Preenche os metadados acessíveis do pacote PPTX (core_properties)."""
     props = prs.core_properties
-    props.title = (title or "Apresentação Atualizada").strip()
-    props.subject = (subject or "Material didático acessível — PUCPR").strip()
-    props.author = (author or "Docente PUCPR").strip()
-    props.language = language
+    props.title = (title or "Apresentação Atualizada").strip()[:255]
+    props.subject = (subject or "Material didático acessível — PUCPR").strip()[:255]
+    props.author = (author or "Docente PUCPR").strip()[:255]
+    props.language = (language or "pt-BR").strip()[:255]
 
 
 _REF_URL_RE = re.compile(

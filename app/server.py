@@ -142,7 +142,6 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
 
 
 def _relatorio_request_para_dados(req: RelatorioRequest) -> dict:
-    # TODO(integração Dev A): repassar nivel_wcag
     slides_rel: list[dict] = []
     alertas_lista: list[str] = [
         f"Score de acessibilidade antes da atualização: {req.score_acessibilidade_antes}/100"
@@ -176,6 +175,7 @@ def _relatorio_request_para_dados(req: RelatorioRequest) -> dict:
     return {
         "titulo": f"Relatório de Curadoria — {req.nome_arquivo}",
         "tema": req.tema or "academico_pucpr",
+        "nivel_wcag": req.nivel_wcag,
         "matriz_cobertura": req.cobertura_plano.model_dump() if req.cobertura_plano else {},
         "slides": slides_rel,
         "alertas_acessibilidade": alertas_lista,
@@ -414,9 +414,9 @@ def _gerar_bytes_deck(
     nome_professor: str,
     turma_codigo: str,
     incluir_slide_referencias: bool,
+    nivel_wcag: str = "AA",
 ) -> bytes:
     """Gera os bytes de um PPTX respeitando preservar_design ou tema acessível."""
-    # TODO(integração Dev A): repassar nivel_wcag
     slides_dicts = [_slide_exportacao_para_pptx_dict(s) for s in slides]
     titulo_capa = Path(nome_arquivo).stem.replace("_", " ")
     sessao_dir = SAIDA_DIR / "sessoes" / sessao_id
@@ -426,7 +426,7 @@ def _gerar_bytes_deck(
         orig_pptx = EXEMPLO_PPTX
 
     if preservar_design and orig_pptx.is_file():
-        return atualizar_pptx_preservando_design_bytes(orig_pptx, slides_dicts)
+        return atualizar_pptx_preservando_design_bytes(orig_pptx, slides_dicts, nivel_wcag=nivel_wcag)
     if preservar_design and orig_pdf.is_file():
         return gerar_pptx_pdf_preservando_fundo_bytes(
             orig_pdf,
@@ -435,6 +435,7 @@ def _gerar_bytes_deck(
             nome_materia=nome_materia,
             nome_professor=nome_professor,
             turma_codigo=turma_codigo,
+            nivel_wcag=nivel_wcag,
         )
     return gerar_pptx_bytes(
         slides=slides_dicts,
@@ -445,13 +446,13 @@ def _gerar_bytes_deck(
         nome_professor=nome_professor,
         turma_codigo=turma_codigo,
         incluir_slide_referencias=incluir_slide_referencias,
+        nivel_wcag=nivel_wcag,
     )
 
 
 @app.post("/api/apresentar/preview")
 def gerar_preview_apresentar(req: ExportarRequest):
     """Gera o PPTX em memória e retorna as dimensões reais do slide + PNGs de cada slide para o Modo Apresentar."""
-    # TODO(integração Dev A): repassar nivel_wcag
     import base64
     from io import BytesIO as _BytesIO
 
@@ -467,6 +468,7 @@ def gerar_preview_apresentar(req: ExportarRequest):
             nome_professor=req.nome_professor,
             turma_codigo=req.turma_codigo,
             incluir_slide_referencias=req.incluir_slide_referencias,
+            nivel_wcag=req.nivel_wcag,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -501,6 +503,7 @@ def exportar_pptx_contrato(req: ExportarRequest):
             nome_professor=req.nome_professor,
             turma_codigo=req.turma_codigo,
             incluir_slide_referencias=req.incluir_slide_referencias,
+            nivel_wcag=req.nivel_wcag,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -519,7 +522,6 @@ def exportar_pptx_contrato(req: ExportarRequest):
 @app.post("/api/exportar/multiplos")
 def exportar_multiplos_decks(req: ExportarMultiplosRequest):
     """Exporta múltiplos decks como 1 PPTX consolidado (com divisores) ou em .zip separado."""
-    # TODO(integração Dev A): repassar nivel_wcag
     if not req.decks:
         raise HTTPException(400, "Nenhum deck informado para exportação.")
 
@@ -555,6 +557,7 @@ def exportar_multiplos_decks(req: ExportarMultiplosRequest):
                 nome_professor=req.nome_professor,
                 turma_codigo=req.turma_codigo,
                 incluir_slide_referencias=req.incluir_slide_referencias,
+                nivel_wcag=req.nivel_wcag,
             )
             return Response(
                 content=conteudo,
@@ -578,6 +581,7 @@ def exportar_multiplos_decks(req: ExportarMultiplosRequest):
                     nome_professor=req.nome_professor,
                     turma_codigo=req.turma_codigo,
                     incluir_slide_referencias=req.incluir_slide_referencias,
+                    nivel_wcag=req.nivel_wcag,
                 )
                 nome_base = f"{Path(d.nome_arquivo).stem}_atualizado.pptx"
                 if nome_base in nomes_usados:
