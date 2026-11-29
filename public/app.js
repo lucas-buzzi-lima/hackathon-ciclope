@@ -2128,22 +2128,65 @@ function setupStep3() {
     }, deck.nome_arquivo.replace(/\.(pptx|pdf)$/i, "") + "_atualizado.pptx");
   });
 
+  const buildRelatorioPayload = (deck, formato) => ({
+    sessao_id: state.analise.sessao_id,
+    deck_id: deck.deck_id,
+    nome_arquivo: deck.nome_arquivo,
+    formato,
+    score_acessibilidade_antes: deck.score_acessibilidade_antes,
+    cobertura_plano: state.analise.cobertura_plano,
+    slides: buildSlidesExportacao(deck),
+    solicitacoes_aquisicao: Object.values(state.solicitacoesAquisicao),
+  });
+
   const exportarRelatorio = (formato) => {
     const deck = currentDeck();
     if (!deck) return;
     const ext = formato === "html" ? "html" : "md";
-    baixarArquivo("/api/relatorio", {
-      sessao_id: state.analise.sessao_id,
-      deck_id: deck.deck_id,
-      nome_arquivo: deck.nome_arquivo,
-      formato,
-      score_acessibilidade_antes: deck.score_acessibilidade_antes,
-      cobertura_plano: state.analise.cobertura_plano,
-      slides: buildSlidesExportacao(deck),
-      solicitacoes_aquisicao: Object.values(state.solicitacoesAquisicao),
-    }, `relatorio_curadoria.${ext}`);
+    baixarArquivo("/api/relatorio", buildRelatorioPayload(deck, formato), `relatorio_curadoria.${ext}`);
   };
 
+  const visualizarRelatorioHtml = async () => {
+    const deck = currentDeck();
+    if (!deck) return;
+
+    // Abre a aba sincronamente no clique para não ser bloqueada pelo bloqueador de pop-ups
+    const aba = window.open("", "_blank");
+    if (aba) {
+      aba.document.write(
+        '<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Gerando relatório…</title></head>' +
+        '<body style="font-family:system-ui,sans-serif;padding:2rem;color:#3f3f46;">Gerando prévia do Relatório de Curadoria…</body></html>'
+      );
+      aba.document.close();
+    }
+
+    try {
+      const res = await fetch("/api/relatorio", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildRelatorioPayload(deck, "html")),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "Falha ao gerar prévia do relatório.");
+      }
+      const html = await res.text();
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const blobUrl = URL.createObjectURL(blob);
+
+      if (aba && !aba.closed) {
+        aba.location.replace(blobUrl);
+      } else {
+        window.open(blobUrl, "_blank", "noopener");
+      }
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    } catch (e) {
+      if (aba && !aba.closed) aba.close();
+      showAlert(e.message || "Erro ao abrir prévia do relatório.");
+    }
+  };
+
+  $("btn-visualizar-relatorio")?.addEventListener("click", visualizarRelatorioHtml);
   $("btn-baixar-relatorio-html").addEventListener("click", () => exportarRelatorio("html"));
   $("btn-baixar-relatorio-md").addEventListener("click", () => exportarRelatorio("markdown"));
 }

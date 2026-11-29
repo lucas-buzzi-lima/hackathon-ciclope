@@ -1,39 +1,51 @@
-# AtualizaAula *(nome provisório)*
-
-> O melhor prompt é um documento. Preencham em equipe, mostrem a um mentor antes da primeira fatia
-> e peçam ao agente: "Leia o PROJETO.md e implemente só a fatia 1."
+# AtualizaAula — Curadoria de Materiais Didáticos (PUCPR)
 
 ## Problema e público
-Professores da PUCPR reutilizam apresentações (PPTX e PDF) de semestres anteriores sem uma forma rápida de auditar se o material ainda cobre 100% do Plano de Ensino vigente, se há dados/normas/tecnologias defasados ou se existem barreiras de acessibilidade (fonte pequena, baixo contraste, excesso de texto, imagens sem alt-text). Fazer essa curadoria e redesenhar dezenas de slides manualmente consome horas a cada semestre.
+Professores da PUCPR reutilizam apresentações (PPTX e PDF) de semestres anteriores sem uma forma rápida de auditar se o material ainda cobre 100% do Plano de Ensino vigente, se há dados/normas/tecnologias defasados, links quebrados ou barreiras de acessibilidade (fonte pequena, baixo contraste, excesso de texto, transbordo em projeção, imagens sem alt-text). Fazer essa curadoria e redesenhar dezenas de slides manualmente consome horas a cada semestre.
 
 ## O que o app faz
-1. **Curadoria completa com base no Plano de Ensino:** recebe 1 Plano de Ensino (PDF, DOCX ou texto — fortemente recomendado, mas opcional) e 1 ou mais decks antigos (PPTX ou PDF), extrai os tópicos do plano e gera uma **Matriz de Cobertura** mostrando o que está *coberto*, *parcial* ou *ausente*, notificando lacunas e propondo novos slides.
-2. **Sugestões auditáveis e anti-alucinação (De → Para + Motivo + Referências REAIS):** cada alteração sugerida informa explicitamente *o que muda*, *para o que muda*, *o motivo* e *referências REAIS* validadas por Google Search Grounding (Vertex AI) + filtro whitelist em Python ou citadas do próprio Plano de Ensino. A IA **nunca inventa dados ou URLs** — quando não há fonte verificável, sinaliza `verificacao_manual`.
-3. **Revisão slide a slide, PPTX moderno e Relatório de Curadoria:** em um painel lado a lado (*Original × Sugerido*), o professor aprova, edita, mantém o original ou gera ilustrações sob demanda (Nano Banana 2), e baixa o `.pptx` moderno em 3 temas acessíveis (**Acadêmico PUCPR**, **Moderno Claro**, **Alto Contraste**) com notas de fontes e alt-text, além de um **Relatório de Curadoria** (HTML/Markdown).
+1. **Curadoria completa com base no Plano de Ensino (e criação do zero):**
+   - Recebe 1 Plano de Ensino (PDF, DOCX ou texto — com extração prioritária da **Bibliografia Oficial** e reaproveitamento salvo por turma) e 1 ou mais decks antigos (PPTX ou PDF).
+   - Permite escolher o escopo (**Apenas esta aula** ou **Disciplina inteira**), gera a **Matriz de Cobertura** (*coberto*, *parcial*, *ausente*) e propõe novos slides para lacunas.
+   - Também permite **criar uma apresentação nova do zero** a partir de uma aula/tema do Plano de Ensino.
+2. **Sugestões auditáveis e anti-alucinação (De → Para + Motivo + Referências REAIS):**
+   - Cada alteração informa explicitamente *o que muda*, *para o que muda*, *o motivo* e *referências REAIS* priorizando a bibliografia do Plano de Ensino e validadas por **Google Search Grounding (Vertex AI) + filtro whitelist em Python**.
+   - A IA **nunca inventa dados ou URLs** — sem fonte verificável, sinaliza `verificacao_manual`.
+   - Inclui conferência assistida na **Biblioteca PUCPR (Pergamum)**, geração de **Ficha de Solicitação de Aquisição** e **verificador de links antigos** (`link_checker.py`).
+3. **Revisão assistida, acessibilidade WCAG e controle de layout:**
+   - Painel lado a lado (*Original × Proposta editável*) com pré-visualização ao vivo em 16:9, controle de tamanho de fonte (com recomendação automática e alerta < 18pt), detector de transbordo (`verificador_layout.py`), botão **Dividir em 2 slides** para slides densos, filtros na barra lateral, reordenação drag-and-drop, adição de slide manual e atalhos de teclado (`←`/`→`, `A`, `M`, `D`).
+   - Ilustrações didáticas sob demanda via **Nano Banana 2** (`gemini-3.1-flash-image`) ou upload de imagem própria do professor.
+   - **Conta de Professor + Turmas (SQLite local):** salva Planos de Ensino e revisões com auto-save por matéria/turma (com conta `Prof. Demo` em 1 clique).
+   - **Progresso real em background:** acompanhamento por etapa/slide com ETA suavizado (EMA + histerese) calibrado pelo histórico local.
+4. **Exportação PPTX acessível e Relatório de Curadoria:**
+   - Exporta `.pptx` em 3 temas acessíveis (**Acadêmico PUCPR** com logo oficial, **Moderno Claro**, **Alto Contraste WCAG AAA**) com slide final de *Referências da Aula*, notas de fontes, alt-text e continuação automática sem marcadores duplicados.
+   - Modo **Manter o design original**: atualiza apenas o texto no `.pptx` original ou converte `.pdf` preservando o fundo/diagramas com amostragem real de contraste WCAG por pixels.
+   - Suporte a **múltiplos decks** (1 PPTX consolidado com divisores de aula ou `.zip` separado) e **Relatório de Curadoria** em HTML e Markdown.
 
 ## O que fica de fora
-- Integração direta via API privada com AVA/Canvas ou Pergamum (a conferência da biblioteca usa link direto e ficha assistida).
+- Integração direta via API privada com AVA/Canvas ou Pergamum (a conferência da biblioteca usa link direto ao Pergamum e ficha assistida de aquisição).
 - Edição colaborativa simultânea em tempo real.
 - Geração de vídeo (Omni) e transcrição de áudio.
 
 ## Como testar
-- Subir um PPTX ou PDF antigo + um Plano de Ensino — ou clicar em **"Carregar exemplo pronto"**.
-- Confirmar a **Matriz de Cobertura do Plano de Ensino** (% de cobertura, itens cobertos/parciais/ausentes) e a proposta de novo slide para lacunas.
-- Confirmar nos slides que toda sugestão exibe **De → Para + Motivo + Referências REAIS** e que o teste unitário bloqueia qualquer URL inventada fora do grounding.
-- Aprovar/editar no painel lado a lado, testar 1 ilustração sob demanda (Nano Banana 2), baixar o `.pptx` moderno e o **Relatório de Curadoria**.
+- Rodar os testes automatizados: `uv run python -m pytest -q` (34 testes cobrindo extração, WCAG, blindagem anti-alucinação, preservação de design PPTX/PDF, ETA, layout, links, login/SQLite e APIs).
+- Conferir conta Google e rótulo `participante`: `uv run python -m app.verificar`.
+- Subir o servidor: `uv run uvicorn app.server:app --reload --port 8000` e abrir `http://localhost:8000`.
+- Fluxo rápido de demonstração:
+  1. Clicar em **"Entrar como Prof. Demo"** (opcional, para turmas/auto-save) e **"Carregar exemplo pronto"** (ou subir PPTX/PDF + Plano de Ensino).
+  2. Conferir a **Matriz de Cobertura**, revisar um slide com **De → Para + Motivo + Referências REAIS** e o novo slide sugerido.
+  3. Testar 1 ilustração sob demanda (**Nano Banana 2**), ajustar tema ou **Manter design original** e exportar o `.pptx` e o **Relatório de Curadoria**.
 
-## Fatias e donos
-Cada fatia funciona do início ao fim. Se o tempo acabar, ainda há o que mostrar.
-
-| # | Fatia | Dono | Capacidade do Gemini |
-|---|---|---|---|
-| 1 | Extração de PPTX/PDF/Plano, auditoria WCAG, Matriz de Cobertura do Plano e análise De→Para/Motivo/Referências REAIS com blindagem anti-alucinação (`extrator.py`, `acessibilidade.py`, `analisador.py`) | Arthur | `gemini-3.8-flash` (multimodal + JSON + Grounding) |
-| 2 | Interface de Curadoria (Matriz de Cobertura) + Revisão lado a lado com cards De→Para/Motivo/Referências, edição manual, aprovação por slide/lote e tela de exportação (`public/`) | Lucas | `gemini-3.8-flash` (via API) |
-| 3 | Geração do `.pptx` moderno nos 3 temas acessíveis (com notas de fontes e alt-text), **Relatório de Curadoria** (HTML/MD) e rotas REST (`temas.py`, `gerador_pptx.py`, `server.py`) | André | — (`python-pptx`) |
-| 4 | Botão "Gerar ilustração com IA" sob demanda por slide + botão "Carregar exemplo pronto" (`ilustrador.py`, `exemplo_demo.py`, integração na UI) | André + Lucas | `gemini-3.1-flash-image` (Nano Banana 2) |
+## Fatias e entregas concluídas
+| # | Fatia / Entrega | Dono | Status | Capacidade do Gemini |
+|---|---|---|---|---|
+| 1 | Extração PPTX/PDF/Plano + Bibliografia, auditoria WCAG, Matriz de Cobertura, análise De→Para e blindagem anti-alucinação (`extrator.py`, `acessibilidade.py`, `analisador.py`, `link_checker.py`, `verificador_layout.py`) | Arthur | Concluída | `gemini-3.8-flash` (multimodal + JSON + Grounding) |
+| 2 | Interface responsiva institucional PUCPR (Etapas 1–3, Matriz de Cobertura, revisão lado a lado, prévia 16:9, fontes/transbordo, filtros, atalhos, login/turmas e criação do zero) (`public/`) | Lucas + Arthur | Concluída | `gemini-3.8-flash` (via API) |
+| 3 | Geração `.pptx` nos 3 temas acessíveis + preservação de design PPTX/PDF + exportação múltipla (consolidado/`.zip`), Relatório HTML/MD, SQLite e jobs com ETA (`temas.py`, `gerador_pptx.py`, `relatorio.py`, `db.py`, `server.py`) | André + Arthur | Concluída | — (`python-pptx`, `pymupdf`, `pillow`) |
+| 4 | Ilustração sob demanda por slide (Nano Banana 2), upload de imagem própria e fluxo de exemplo pronto (`ilustrador.py`, `exemplos/resposta_exemplo.json`) | André + Lucas | Concluída | `gemini-3.1-flash-image` (Nano Banana 2) |
 
 ## Ferramentas e modelos de IA usados
-- **Gemini multimodal (`gemini-3.8-flash`)** via Vertex AI (`app/ia.py`): curadoria contra o Plano de Ensino, verificação factual com Google Search Grounding + filtro anti-alucinação em Python, acessibilidade visual e sugestões estruturadas De→Para.
+- **Gemini multimodal (`gemini-3.8-flash`)** via Vertex AI (`app/ia.py`): curadoria contra o Plano de Ensino, geração de novos slides/apresentações, divisão de slides densos, ficha de aquisição da biblioteca e verificação factual com Google Search Grounding + filtro whitelist em Python.
 - **Nano Banana 2 (`gemini-3.1-flash-image`)** via Vertex AI (`app/ia.py`): geração opcional de ilustrações didáticas sob demanda por slide.
-- **Backend:** Python 3.12 (`uv`), FastAPI, `python-pptx`, `pymupdf`, `python-docx`, `pillow`.
-- **Frontend:** HTML/CSS/JS com Tailwind CSS em `public/`.
+- **Backend:** Python 3.12 (`uv`), FastAPI, SQLite, `python-pptx`, `pymupdf`, `python-docx`, `pillow`, `pytest`.
+- **Frontend:** HTML/CSS/JS com Tailwind CSS e ícones Lucide em `public/`.
