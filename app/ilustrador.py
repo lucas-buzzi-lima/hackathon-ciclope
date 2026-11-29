@@ -7,6 +7,7 @@ explicitamente em "Gerar ilustração com IA".
 from __future__ import annotations
 
 import re
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -14,7 +15,8 @@ from app import ia
 from app.schemas import IlustrarRequest, IlustrarResponse
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-SAIDA_ILUSTRACOES = BASE_DIR / "saida" / "ilustracoes"
+SAIDA_DIR = BASE_DIR / "saida"
+SAIDA_ILUSTRACOES = SAIDA_DIR / "ilustracoes"
 
 _ESTILOS_TEMA = {
     "pucpr": "paleta institucional acadêmica (bordô #8B1E3F, fundo claro limpo, detalhes cinza escuro)",
@@ -63,13 +65,20 @@ def gerar_ilustracao_slide(req: IlustrarRequest) -> IlustrarResponse:
 
 
 def resolver_caminho_ilustracao(ilustracao_url: str | None) -> Path | None:
-    """Resolve `/saida/ilustracoes/<arquivo>` para um caminho local seguro dentro de `saida/ilustracoes`."""
-    if not ilustracao_url or not ilustracao_url.startswith("/saida/ilustracoes/"):
+    """Resolve `/saida/<subcaminho>` (ilustrações IA, uploads do professor e imagens extraídas)
+    para um caminho local seguro dentro de `saida/`, bloqueando path traversal."""
+    if not ilustracao_url:
         return None
-    nome = Path(ilustracao_url).name
-    candidato = (SAIDA_ILUSTRACOES / nome).resolve()
+    limpa = urllib.parse.unquote(ilustracao_url.split("?", 1)[0]).strip()
+    if not limpa.startswith("/saida/"):
+        return None
+    relativo = limpa[len("/saida/"):].lstrip("/")
+    if not relativo:
+        return None
+    base = SAIDA_DIR.resolve()
+    candidato = (base / relativo).resolve()
     try:
-        candidato.relative_to(SAIDA_ILUSTRACOES.resolve())
+        candidato.relative_to(base)
     except ValueError:
         return None
     return candidato if candidato.is_file() else None

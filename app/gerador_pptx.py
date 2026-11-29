@@ -179,6 +179,38 @@ def _aplicar_notas(slide, texto_notas: str) -> None:
     notes_slide.notes_text_frame.text = texto_notas
 
 
+_FORMATOS_PPTX_NATIVOS = {"PNG", "JPEG", "GIF", "BMP", "TIFF"}
+
+
+def _preparar_imagem_para_pptx(
+    imagem_origem: str | Path | bytes,
+) -> tuple[BytesIO | str, int, int]:
+    """Abre a imagem, converte formatos não suportados pelo python-pptx (ex.: WEBP) para PNG
+    e retorna (stream_ou_caminho, largura_px, altura_px)."""
+    if isinstance(imagem_origem, (bytes, bytearray)):
+        raw_bytes = bytes(imagem_origem)
+        with Image.open(BytesIO(raw_bytes)) as im:
+            w, h = im.size
+            fmt = (im.format or "").upper()
+            if fmt in _FORMATOS_PPTX_NATIVOS:
+                return BytesIO(raw_bytes), w, h
+            out = BytesIO()
+            im.convert("RGBA" if "A" in im.getbands() else "RGB").save(out, format="PNG")
+            out.seek(0)
+            return out, w, h
+
+    caminho = Path(str(imagem_origem))
+    with Image.open(caminho) as im:
+        w, h = im.size
+        fmt = (im.format or "").upper()
+        if fmt in _FORMATOS_PPTX_NATIVOS:
+            return str(caminho), w, h
+        out = BytesIO()
+        im.convert("RGBA" if "A" in im.getbands() else "RGB").save(out, format="PNG")
+        out.seek(0)
+        return out, w, h
+
+
 def _adicionar_imagem_com_alt_text(
     slide,
     imagem_origem: str | Path | bytes,
@@ -187,9 +219,22 @@ def _adicionar_imagem_com_alt_text(
     left=Inches(7.75),
     top=Inches(1.85),
     width=Inches(4.75),
+    max_height=Inches(4.65),
 ) -> None:
-    stream = BytesIO(imagem_origem) if isinstance(imagem_origem, (bytes, bytearray)) else str(imagem_origem)
-    pic = slide.shapes.add_picture(stream, left, top, width=width)
+    stream, img_w, img_h = _preparar_imagem_para_pptx(imagem_origem)
+    max_w_emu = int(width)
+    max_h_emu = int(max_height) if max_height is not None else None
+
+    if max_h_emu and img_w > 0 and img_h > 0:
+        escala = min(max_w_emu / img_w, max_h_emu / img_h)
+        w_final = max(1, int(round(img_w * escala)))
+        h_final = max(1, int(round(img_h * escala)))
+        left_final = int(left) + (max_w_emu - w_final) // 2
+        top_final = int(top) + (max_h_emu - h_final) // 2
+        pic = slide.shapes.add_picture(stream, left_final, top_final, width=w_final, height=h_final)
+    else:
+        pic = slide.shapes.add_picture(stream, left, top, width=width)
+
     if alt_text:
         pic._element._nvXxPr.cNvPr.set("descr", alt_text)
 
@@ -478,11 +523,26 @@ def atualizar_pptx_preservando_design_bytes(
             indices_para_remover.append(pos)
             continue
 
-        # Slides mantidos originais ou sem alterações ficam 100% intactos
-        if decisao == "original":
+        imagem_path = slide_dados.get("imagem_path")
+        imagem_bytes = slide_dados.get("imagem_bytes")
+        tem_img_nova = bool(
+            slide_dados.get("imagem_adicionada")
+            and (imagem_bytes or (imagem_path and Path(str(imagem_path)).is_file()))
+        )
+
+        # Slides mantidos originais sem imagem nova ficam 100% intactos
+        if decisao == "original" and not tem_img_nova:
             continue
 
         slide_ppt = prs.slides[pos]
+        if decisao == "original" and tem_img_nova:
+            origem = imagem_bytes if imagem_bytes else Path(str(imagem_path))
+            alt_text = str(slide_dados.get("alt_text") or f"Imagem do slide {pos + 1}")
+            _adicionar_imagem_com_alt_text(
+                slide_ppt, origem, alt_text, left=Inches(7.75), top=Inches(1.85), width=Inches(4.75), max_height=Inches(4.65)
+            )
+            continue
+
         titulo = str(slide_dados.get("titulo") or "")
         topicos = [t.strip() for t in (slide_dados.get("topicos") or []) if t and t.strip()]
         tam_corpo_desejado = max(FONTE_MINIMA_ABSOLUTA, int(slide_dados.get("tamanho_corpo_pt") or 20))
@@ -514,6 +574,12 @@ def atualizar_pptx_preservando_design_bytes(
             break
 
         if caixa_corpo is not None and topicos:
+            if tem_img_nova:
+                left_corpo_in = caixa_corpo.left / 914400.0
+                right_corpo_in = (caixa_corpo.left + caixa_corpo.width) / 914400.0
+                if left_corpo_in < 6.0 and right_corpo_in > 7.45:
+                    caixa_corpo.width = Inches(max(3.5, 7.35 - left_corpo_in))
+
             largura_in = max(2.5, caixa_corpo.width / 914400.0)
             altura_in = max(1.2, caixa_corpo.height / 914400.0)
             tf = caixa_corpo.text_frame
@@ -553,6 +619,13 @@ def atualizar_pptx_preservando_design_bytes(
                 f"Slide {pos + 1}: nenhuma caixa de texto livre sem sobreposição de imagem encontrada; layout original preservado."
             )
 
+        if tem_img_nova:
+            origem = imagem_bytes if imagem_bytes else Path(str(imagem_path))
+            alt_text = str(slide_dados.get("alt_text") or f"Ilustração do slide: {titulo or pos + 1}")
+            _adicionar_imagem_com_alt_text(
+                slide_ppt, origem, alt_text, left=Inches(7.75), top=Inches(1.85), width=Inches(4.75), max_height=Inches(4.65)
+            )
+
         _aplicar_notas(slide_ppt, _formatar_notas(slide_dados))
 
     for idx in sorted(indices_para_remover, reverse=True):
@@ -568,14 +641,25 @@ def atualizar_pptx_preservando_design_bytes(
         if slide_novo.shapes.title:
             slide_novo.shapes.title.text = str(ns.get("titulo") or "Novo Slide")
         topicos = [t.strip() for t in (ns.get("topicos") or []) if t and t.strip()]
+        ns_img_path = ns.get("imagem_path")
+        ns_img_bytes = ns.get("imagem_bytes")
+        ns_tem_img = bool(ns_img_bytes or (ns_img_path and Path(str(ns_img_path)).is_file()))
         for ph in slide_novo.placeholders:
             if ph != slide_novo.shapes.title and ph.has_text_frame:
+                if ns_tem_img and (ph.left + ph.width) > Inches(7.45):
+                    ph.width = Inches(max(3.5, 7.35 - (ph.left / 914400.0)))
                 tf = ph.text_frame
                 tf.clear()
                 for i, t in enumerate(topicos):
                     p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
                     p.text = t
                 break
+        if ns_tem_img:
+            origem = ns_img_bytes if ns_img_bytes else Path(str(ns_img_path))
+            alt_text = str(ns.get("alt_text") or f"Ilustração do slide: {ns.get('titulo') or 'Novo Slide'}")
+            _adicionar_imagem_com_alt_text(
+                slide_novo, origem, alt_text, left=Inches(7.75), top=Inches(1.85), width=Inches(4.75), max_height=Inches(4.65)
+            )
         _aplicar_notas(slide_novo, _formatar_notas(ns))
 
     buffer = BytesIO()
@@ -747,16 +831,28 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
         info = paginas_info[idx] if idx < len(paginas_info) else None
         titulo = str(slide_dados.get("titulo") or f"Slide {idx + 1}")
         itens = [str(t).strip() for t in (slide_dados.get("topicos") or []) if str(t).strip()]
+        img_path_pdf = slide_dados.get("imagem_path")
+        img_bytes_pdf = slide_dados.get("imagem_bytes")
+        tem_img_nova_pdf = bool(
+            slide_dados.get("imagem_adicionada")
+            and (img_bytes_pdf or (img_path_pdf and Path(str(img_path_pdf)).is_file()))
+        )
 
         # Regra 3.3: Slide de diagrama/imagem cheia ou mantido original -> preserva 100% intacto!
         if info and (info["eh_diagrama"] or slide_dados.get("decisao") == "original"):
             slide_img = prs.slides.add_slide(prs.slide_layouts[6])
             slide_img.shapes.add_picture(BytesIO(info["png_original"]), Inches(0), Inches(0), width=SLIDE_LARGURA)
+            if tem_img_nova_pdf and not info["eh_diagrama"]:
+                origem = img_bytes_pdf if img_bytes_pdf else Path(str(img_path_pdf))
+                alt_text = str(slide_dados.get("alt_text") or f"Ilustração do slide: {titulo}")
+                _adicionar_imagem_com_alt_text(
+                    slide_img, origem, alt_text, left=Inches(8.1), top=Inches(2.0), width=Inches(4.6), max_height=Inches(4.6)
+                )
             _aplicar_notas(slide_img, _formatar_notas(slide_dados))
             num_corrente += 1
 
             # Se era diagrama mas tinha conteúdo atualizado aprovado, coloca o conteúdo em slide separado logo depois!
-            if info["eh_diagrama"] and slide_dados.get("decisao") == "aprovado" and itens:
+            if info["eh_diagrama"] and slide_dados.get("decisao") == "aprovado" and (itens or tem_img_nova_pdf):
                 criados = _adicionar_slide_conteudo(prs, num_corrente, total_est + 1, slide_dados, tema)
                 num_corrente += criados
                 if ajustes_out is not None:
@@ -779,6 +875,16 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
         top_in = max(0.35, by * 7.5 + pad_y)
         width_in = max(2.8, min(13.333 - left_in - 0.35, bw * 13.333 - 2 * pad_x))
         height_in = max(1.8, min(7.5 - top_in - 0.35, bh * 7.5 - 2 * pad_y))
+
+        img_box_pdf: tuple[float, float, float, float] | None = None
+        if tem_img_nova_pdf:
+            if width_in >= 6.2:
+                img_w_in = min(4.2, width_in * 0.42)
+                width_in = max(3.2, width_in - img_w_in - 0.25)
+                img_box_pdf = (left_in + width_in + 0.25, top_in + 0.15, img_w_in, max(2.0, height_in - 0.25))
+            else:
+                img_left_alt = 8.1 if left_in < 4.5 else 0.55
+                img_box_pdf = (img_left_alt, top_in + 0.15, 4.4, max(2.0, min(4.6, height_in)))
 
         slide = prs.slides.add_slide(prs.slide_layouts[6])
         slide.shapes.add_picture(BytesIO(info["png_limpo"]), Inches(0), Inches(0), width=SLIDE_LARGURA)
@@ -839,6 +945,18 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
             Inches(left_in), Inches(top_in + alt_tit_in + 0.08), Inches(width_in), Inches(alt_corpo_in)
         )
         _preencher_paragrafos_limpos(tb_corpo.text_frame, cabem, tema, tam_corpo, _rgb(cor_corpo))
+        if img_box_pdf is not None:
+            origem = img_bytes_pdf if img_bytes_pdf else Path(str(img_path_pdf))
+            alt_text = str(slide_dados.get("alt_text") or f"Ilustração do slide: {titulo}")
+            _adicionar_imagem_com_alt_text(
+                slide,
+                origem,
+                alt_text,
+                left=Inches(img_box_pdf[0]),
+                top=Inches(img_box_pdf[1]),
+                width=Inches(img_box_pdf[2]),
+                max_height=Inches(img_box_pdf[3]),
+            )
         _aplicar_notas(slide, _formatar_notas(slide_dados))
         num_corrente += 1
 

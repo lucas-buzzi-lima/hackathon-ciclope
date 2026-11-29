@@ -96,6 +96,7 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
                 verificacao_manual = True
 
     imagem_local = ilustrador.resolver_caminho_ilustracao(slide.ilustracao_url)
+    imagem_adicionada = bool(slide.ilustracao_url and imagem_local)
     alt_final = slide.ilustracao_alt or ""
     if not imagem_local and slide.imagens_originais:
         for img in slide.imagens_originais:
@@ -118,6 +119,7 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
         "verificacao_manual": verificacao_manual,
         "referencias": referencias,
         "imagem_path": str(imagem_local) if imagem_local else None,
+        "imagem_adicionada": imagem_adicionada,
         "alt_text": alt_final,
         "tamanho_titulo_pt": slide.tamanho_titulo_pt,
         "tamanho_corpo_pt": slide.tamanho_corpo_pt,
@@ -528,12 +530,14 @@ async def upload_imagem_slide(
     ext = Path(imagem.filename or "img.png").suffix.lower()
     if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
         raise HTTPException(400, "Formato inválido. Envie PNG, JPG ou WEBP.")
-    pasta = SAIDA_DIR / "sessoes" / sessao_id
+    sessao_segura = ilustrador._slug_seguro(sessao_id)
+    slide_seguro = ilustrador._slug_seguro(slide_id)
+    pasta = SAIDA_DIR / "sessoes" / sessao_segura
     pasta.mkdir(parents=True, exist_ok=True)
-    nome = f"custom_{slide_id}_{uuid.uuid4().hex[:6]}{ext}"
+    nome = f"custom_{slide_seguro}_{uuid.uuid4().hex[:6]}{ext}"
     destino = pasta / nome
     destino.write_bytes(await imagem.read())
-    url = f"/saida/sessoes/{sessao_id}/{nome}"
+    url = f"/saida/sessoes/{sessao_segura}/{nome}"
     return IlustrarResponse(
         slide_id=slide_id,
         ilustracao_url=url,
