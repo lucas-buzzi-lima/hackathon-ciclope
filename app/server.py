@@ -25,6 +25,7 @@ from app.gerador_pptx import (
     atualizar_pptx_preservando_design_bytes,
     gerar_pptx_bytes,
     gerar_pptx_pdf_preservando_fundo_bytes,
+    renderizar_pptx_slide_png,
 )
 from app.relatorio import gerar_relatorio_html, gerar_relatorio_markdown
 from app.schemas import (
@@ -313,7 +314,14 @@ def _gerar_bytes_deck(
     if preservar_design and orig_pptx.is_file():
         return atualizar_pptx_preservando_design_bytes(orig_pptx, slides_dicts)
     if preservar_design and orig_pdf.is_file():
-        return gerar_pptx_pdf_preservando_fundo_bytes(orig_pdf, slides_dicts, tema_id=tema)
+        return gerar_pptx_pdf_preservando_fundo_bytes(
+            orig_pdf,
+            slides_dicts,
+            tema_id=tema,
+            nome_materia=nome_materia,
+            nome_professor=nome_professor,
+            turma_codigo=turma_codigo,
+        )
     return gerar_pptx_bytes(
         slides=slides_dicts,
         tema_id=tema,
@@ -324,6 +332,43 @@ def _gerar_bytes_deck(
         turma_codigo=turma_codigo,
         incluir_slide_referencias=incluir_slide_referencias,
     )
+
+
+@app.post("/api/apresentar/preview")
+def gerar_preview_apresentar(req: ExportarRequest):
+    """Gera o PPTX em memória e retorna as dimensões reais do slide + PNGs de cada slide para o Modo Apresentar."""
+    import base64
+    from io import BytesIO as _BytesIO
+
+    try:
+        conteudo = _gerar_bytes_deck(
+            sessao_id=req.sessao_id,
+            deck_id=req.deck_id,
+            nome_arquivo=req.nome_arquivo,
+            slides=req.slides,
+            tema=req.tema,
+            preservar_design=req.preservar_design,
+            nome_materia=req.nome_materia,
+            nome_professor=req.nome_professor,
+            turma_codigo=req.turma_codigo,
+            incluir_slide_referencias=req.incluir_slide_referencias,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    prs = Presentation(_BytesIO(conteudo))
+    w_in = round(prs.slide_width / 914400.0, 3)
+    h_in = round(prs.slide_height / 914400.0, 3)
+    slides_b64: list[str] = []
+    for i in range(len(prs.slides)):
+        png = renderizar_pptx_slide_png(conteudo, i, largura_px=1280)
+        slides_b64.append("data:image/png;base64," + base64.b64encode(png).decode("ascii"))
+    return {
+        "slide_width_in": w_in,
+        "slide_height_in": h_in,
+        "total_slides": len(slides_b64),
+        "slides": slides_b64,
+    }
 
 
 @app.post("/api/exportar")

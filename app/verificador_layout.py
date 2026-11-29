@@ -18,6 +18,80 @@ LARGURA_CORPO_COM_IMG_IN = 5.9
 ALTURA_CORPO_IN = 4.05
 
 _MARCADOR_INICIO_RE = re.compile(r"^[\s]*(?:[•\-\*–—·]+|\d+[\.\)])[\s]*")
+_SUFIXO_PARTE_RE = re.compile(
+    r"(?:\s*\((?:continua[çc][ãa]o|\d+\s*/\s*\d+)\))+\s*$",
+    re.IGNORECASE,
+)
+
+
+def limpar_sufixo_parte(titulo: str) -> str:
+    """Remove sufixos acumulados como '(2/2) (continuação)' para manter título limpo."""
+    return _SUFIXO_PARTE_RE.sub("", (titulo or "").strip()).strip() or (titulo or "").strip()
+
+
+def formatar_titulo_parte(titulo: str, parte: int, total_partes: int) -> str:
+    """Formata título padronizado 'Título (1/2)', 'Título (2/2)' sem acumular sufixos."""
+    base = limpar_sufixo_parte(titulo)
+    if total_partes <= 1:
+        return base
+    return f"{base} ({parte}/{total_partes})"
+
+
+def ajustar_titulo_para_area(
+    titulo: str,
+    largura_in: float,
+    tamanho_desejado_pt: int,
+    *,
+    min_pt: int = 26,
+    max_linhas: int = 2,
+) -> tuple[str, int, int, float]:
+    """Calcula a melhor fonte para o título caber sem colidir com elementos abaixo.
+
+    Prioriza 1 linha reduzindo a fonte até 28pt; se precisar de 2 linhas, retorna a altura
+    exata necessária para deslocar linha decorativa e card proporcionalmente.
+    Retorna: (titulo_final, fonte_pt, num_linhas, altura_in).
+    """
+    txt = (titulo or "").strip()
+    if not txt:
+        return "", tamanho_desejado_pt, 1, _altura_linha_in(tamanho_desejado_pt, 1.18)
+
+    def _contar_linhas(texto: str, pt: int) -> int:
+        char_w = _largura_media_char_in(pt) * 1.04  # títulos em negrito são levemente mais largos
+        chars_linha = max(10, int(largura_in / char_w))
+        linhas = 1
+        col = 0
+        for palavra in texto.split():
+            tam = len(palavra)
+            if col == 0:
+                col = tam
+            elif col + 1 + tam <= chars_linha:
+                col += 1 + tam
+            else:
+                linhas += 1
+                col = tam
+            if col > chars_linha:
+                linhas += math.ceil(col / chars_linha) - 1
+                col = col % chars_linha
+        return linhas
+
+    # 1) Tenta caber em 1 linha reduzindo até 28pt
+    piso_uma_linha = max(min_pt, 28)
+    for pt in range(tamanho_desejado_pt, piso_uma_linha - 1, -2):
+        if _contar_linhas(txt, pt) == 1:
+            return txt, pt, 1, _altura_linha_in(pt, 1.18)
+
+    # 2) Tenta caber em até max_linhas (2 linhas) reduzindo até min_pt
+    for pt in range(min(tamanho_desejado_pt, 32), min_pt - 1, -2):
+        linhas = _contar_linhas(txt, pt)
+        if linhas <= max_linhas:
+            return txt, pt, linhas, linhas * _altura_linha_in(pt, 1.18)
+
+    # 3) Encurta sem perder o sentido se ultrapassar max_linhas mesmo na fonte mínima
+    char_w = _largura_media_char_in(min_pt) * 1.04
+    max_chars = max(24, int((largura_in / char_w) * max_linhas) - 3)
+    encurtado = txt[:max_chars].rsplit(" ", 1)[0].rstrip(" ,;:-") + "…" if len(txt) > max_chars else txt
+    linhas = min(max_linhas, _contar_linhas(encurtado, min_pt))
+    return encurtado, min_pt, linhas, linhas * _altura_linha_in(min_pt, 1.18)
 
 
 def limpar_marcador_e_nivel(texto: str) -> tuple[str, int]:
@@ -202,11 +276,16 @@ def dividir_topicos_para_caixa(
     altura_in: float,
     tamanho_pt: int,
 ) -> tuple[list[str], list[str]]:
-    """Separa os tópicos que cabem exatamente na caixa original e os excedentes para continuação."""
+    """Separa os tópicos que cabem na caixa e os excedentes, evitando sobrar 1 item isolado."""
     itens = [t.strip() for t in (topicos or []) if t and t.strip()]
     if not itens:
         return [], []
 
+    _, _, altura_tudo = _medir_corpo(itens, tamanho_pt, max(2.5, largura_in))
+    if altura_tudo <= max(1.2, altura_in):
+        return itens, []
+
+    # Se não cabe tudo e há >= 4 itens, divide de forma equilibrada (ex.: 6 -> 3+3, nunca 5+1)
     cabem: list[str] = []
     sobram: list[str] = []
     for idx, item in enumerate(itens):
@@ -217,4 +296,89 @@ def dividir_topicos_para_caixa(
         else:
             sobram = itens[idx:]
             break
+
+    # Equilibra quando sobram poucos itens (ex.: 5+1 -> 3+3) se a segunda metade também couber
+    if sobram and len(cabem) - len(sobram) >= 2:
+        meio = (len(itens) + 1) // 2
+        p1, p2 = itens[:meio], itens[meio:]
+        _, _, alt1 = _medir_corpo(p1, tamanho_pt, max(2.5, largura_in))
+        if alt1 <= max(1.2, altura_in):
+            return p1, p2
+
     return cabem, sobram
+
+
+def dividir_topicos_equilibrado(
+    topicos: list[str],
+    largura_in: float,
+    altura_in: float,
+    tamanho_pt: int,
+    *,
+    min_pt: int = FONTE_MINIMA_ABSOLUTA,
+    priorizar_divisao: bool = True,
+) -> tuple[list[list[str]], int]:
+    """Divide uma lista de tópicos em blocos equilibrados que cabem na caixa.
+
+    - Primeiro verifica se todo o conteúdo cabe no tamanho recomendado (`tamanho_pt`).
+    - Se não couber e houver >= 4 itens (evitando slide com 1 item isolado), divide
+      automaticamente de forma equilibrada (ex.: 6 -> 3+3, 5 -> 3+2, 4 -> 2+2) mantendo
+      a fonte recomendada (ou a maior possível >= min_pt).
+    - Se houver <= 3 itens (onde dividir criaria slide com 1 item), reduz levemente a
+      fonte até `min_pt` para caber em 1 slide.
+    - Quebra apenas entre itens inteiros, nunca no meio de uma frase.
+    Retorna: (lista_de_blocos, fonte_efetiva_pt).
+    """
+    itens = [t.strip() for t in (topicos or []) if t and t.strip()]
+    if not itens:
+        return [[]], tamanho_pt
+
+    larg = max(2.5, largura_in)
+    alt = max(1.2, altura_in)
+
+    # 1) Cabe inteiro na fonte recomendada?
+    _, _, alt_total = _medir_corpo(itens, tamanho_pt, larg)
+    if alt_total <= alt:
+        return [itens], tamanho_pt
+
+    # 2) Se há <= 3 itens (dividir deixaria um slide com 1 item isolado), tenta reduzir fonte até min_pt
+    if len(itens) <= 3 or not priorizar_divisao:
+        for cand in range(tamanho_pt - 1, min_pt - 1, -1):
+            _, _, a_cand = _medir_corpo(itens, cand, larg)
+            if a_cand <= alt:
+                return [itens], cand
+        if len(itens) <= 2:
+            return [itens], min_pt
+
+    # 3) Divide em k partes equilibradas (k = 2, 3, 4), mantendo cada parte com >= 2 itens sempre que possível
+    for k in (2, 3, 4):
+        if len(itens) < k * 2:
+            continue
+        base_sz = len(itens) // k
+        extra = len(itens) % k
+        partes: list[list[str]] = []
+        pos = 0
+        for i in range(k):
+            tam = base_sz + (1 if i < extra else 0)
+            partes.append(itens[pos : pos + tam])
+            pos += tam
+        # Prefere manter o tamanho recomendado; se não couber, reduz suavemente até min_pt
+        for cand_pt in range(tamanho_pt, min_pt - 1, -1):
+            if all(_medir_corpo(p, cand_pt, larg)[2] <= alt for p in partes):
+                return partes, cand_pt
+
+    # 4) Se não coube nem em partes com >= 2 itens, tenta reduzir fonte para 1 slide antes do fallback
+    for cand in range(tamanho_pt - 1, min_pt - 1, -1):
+        _, _, a_cand = _medir_corpo(itens, cand, larg)
+        if a_cand <= alt:
+            return [itens], cand
+
+    # Fallback: corte progressivo garantindo progresso
+    blocos: list[list[str]] = []
+    restante = list(itens)
+    while restante and len(blocos) < 4:
+        c, s = dividir_topicos_para_caixa(restante, larg, alt, min_pt)
+        blocos.append(c)
+        restante = s
+    if restante and blocos:
+        blocos[-1].extend(restante)
+    return blocos, min_pt

@@ -19,7 +19,13 @@ from pydantic import BaseModel, Field
 from app import ia
 from app.acessibilidade import auditar_deck
 from app.extrator import SlideExtraido, extrair_bibliografia_plano
-from app.verificador_layout import verificar_transbordo_slide
+from app.verificador_layout import (
+    ALTURA_CORPO_IN,
+    LARGURA_CORPO_SEM_IMG_IN,
+    dividir_topicos_equilibrado,
+    formatar_titulo_parte,
+    verificar_transbordo_slide,
+)
 from app.schemas import (
     AlertaAcessibilidade,
     AlteracaoSugerida,
@@ -901,30 +907,42 @@ Responda EXCLUSIVAMENTE em JSON válido:
 
     total_gerados = max(1, len(dados.slides))
     slides_out: list[SlideAnalise] = []
+    num_slide = 1
     for idx, sg in enumerate(dados.slides, start=1):
         if on_progress:
             on_progress(f"Verificando layout e fontes do slide {idx} de {total_gerados}", idx, total_gerados)
         refs = blindar_fontes(sg.referencias, urls_grounding, urls_plano)
-        lay = verificar_transbordo_slide(sg.titulo, sg.topicos, tamanho_corpo_pt=24)
-        alertas = (
-            [AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)]
-            if lay.transborda
-            else []
+        # Item 4: Divide automaticamente slides densos de forma equilibrada sem pedir aprovação
+        blocos, fonte_efetiva = dividir_topicos_equilibrado(
+            sg.topicos, LARGURA_CORPO_SEM_IMG_IN, ALTURA_CORPO_IN, 24
         )
-        slides_out.append(
-            SlideAnalise(
-                id=f"s{idx}",
-                numero=idx,
-                eh_novo=True,
-                status_analise="acessibilidade" if alertas else "ok",
-                original=None,
-                sugerido=SlideConteudo(titulo=sg.titulo, topicos=sg.topicos, notas=sg.notas, imagens=[]),
-                justificativa=f"Slide gerado a partir do Plano de Ensino para '{tema_aula}'.",
-                alteracoes=[],
-                alertas_acessibilidade=alertas,
-                fontes=refs,
+        total_partes = len(blocos)
+        for p_idx, topicos_parte in enumerate(blocos, start=1):
+            tit_parte = formatar_titulo_parte(sg.titulo, p_idx, total_partes)
+            lay = verificar_transbordo_slide(tit_parte, topicos_parte, tamanho_corpo_pt=fonte_efetiva)
+            alertas = (
+                [AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)]
+                if lay.transborda and lay.sugerir_dividir
+                else []
             )
-        )
+            justif = f"Slide gerado a partir do Plano de Ensino para '{tema_aula}'."
+            if total_partes > 1:
+                justif = f"Dividido automaticamente em {total_partes} slides · {justif}"
+            slides_out.append(
+                SlideAnalise(
+                    id=f"s{num_slide}",
+                    numero=num_slide,
+                    eh_novo=True,
+                    status_analise="acessibilidade" if alertas else "ok",
+                    original=None,
+                    sugerido=SlideConteudo(titulo=tit_parte, topicos=topicos_parte, notas=sg.notas, imagens=[]),
+                    justificativa=justif,
+                    alteracoes=[],
+                    alertas_acessibilidade=alertas,
+                    fontes=refs,
+                )
+            )
+            num_slide += 1
 
     nome_arq = re.sub(r"[^\w\-]+", "_", tema_aula.strip())[:48].strip("_") or "Nova_Apresentacao"
     deck = DeckAnalise(

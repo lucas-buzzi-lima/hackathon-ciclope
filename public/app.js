@@ -344,6 +344,22 @@ function formatarDataBr(isoStr) {
   return m ? `${m[3]}/${m[2]}/${m[1]}` : isoStr.slice(0, 10);
 }
 
+function resumirPlanoTextoLocal(texto, bibliografiaLista) {
+  const txt = texto || "";
+  const teMatches = txt.match(/\bTE\s*[-–:]?\s*\d+\b/gi) || [];
+  let temasSet = new Set(teMatches.map((m) => m.toUpperCase().replace(/[^A-Z0-9]/g, "")));
+  if (temasSet.size === 0) {
+    const unidMatches = txt.match(/\b(?:Unidade|Tema|M[oó]dulo)\s+\d+\b/gi) || [];
+    temasSet = new Set(unidMatches.map((m) => m.toUpperCase().replace(/\s+/g, "")));
+  }
+  const raMatches = txt.match(/\bRA\s*[-–:]?\s*\d+\b/gi) || [];
+  const rasSet = new Set(raMatches.map((m) => m.toUpperCase().replace(/[^A-Z0-9]/g, "")));
+  const bibCount = Array.isArray(bibliografiaLista) && bibliografiaLista.length
+    ? bibliografiaLista.length
+    : (txt.match(/^\s*(?:[-•*]|\d+[.)])\s+.{15,}/gm) || []).length;
+  return { temas: temasSet.size, ras: rasSet.size, bibliografia: bibCount };
+}
+
 async function aplicarTurmaAtiva() {
   const turma = currentTurma();
   const bibBox = $("turma-biblio-resumo");
@@ -362,14 +378,23 @@ async function aplicarTurmaAtiva() {
     return;
   }
 
-  // Item 1: Reaproveitamento automático do Plano de Ensino da turma
+  // Item 2: Reaproveitamento automático com bloco de arquivo + resumo extraído (TE, RA, Bibliografia)
   if (turma.plano_ensino_texto && turma.plano_ensino_texto.trim()) {
     state.usandoPlanoReaproveitado = true;
     $("input-plano-texto").value = turma.plano_ensino_texto;
     const dataFmt = formatarDataBr(turma.atualizado_em);
     const nomePlano = turma.plano_ensino_nome || "Plano de Ensino salvo";
-    $("plano-reaproveitado-texto").textContent = `Usando o plano enviado em ${dataFmt} — ${nomePlano}`;
-    $("plano-reaproveitado-preview").textContent = turma.plano_ensino_texto;
+    const elNome = $("plano-reaproveitado-nome");
+    elNome.textContent = nomePlano;
+    elNome.title = nomePlano;
+    $("plano-reaproveitado-meta").textContent = `Último plano usado nesta turma · enviado em ${dataFmt}`;
+    const stats = resumirPlanoTextoLocal(turma.plano_ensino_texto, turma.bibliografia);
+    $("plano-stat-temas").textContent = String(stats.temas);
+    $("plano-stat-ras").textContent = String(stats.ras);
+    $("plano-stat-biblio").textContent = String(stats.bibliografia);
+    const prevEl = $("plano-reaproveitado-preview");
+    prevEl.textContent = turma.plano_ensino_texto;
+    prevEl.classList.add("hidden");
     reapBox.classList.remove("hidden");
     uploadBox.classList.add("hidden");
     wrapPadrao.classList.add("hidden");
@@ -1302,8 +1327,22 @@ async function verificarLinksSlideSeNecessario(deck, slide) {
 }
 
 function renderDiffOriginal(slide, ed) {
+  const justif = String(slide.justificativa || "");
+  const avisoDivisao = justif.match(/Dividido automaticamente em \d+ slides?/i)?.[0] || "";
+  const avisoImagem =
+    justif.includes("ocupado por uma imagem") ||
+    (slide.ajustes_layout || []).some((a) => String(a).toLowerCase().includes("diagrama") || String(a).toLowerCase().includes("imagem"))
+      ? "Conteúdo movido para um slide novo porque o slide original é ocupado por uma imagem."
+      : "";
+
   if (!slide.original) {
-    return `<p class="text-sm text-puc-apoio">Este slide não existia no material original. Foi sugerido para cobrir uma lacuna do Plano de Ensino.</p>`;
+    return `
+      <div class="space-y-2 text-sm text-puc-apoio">
+        ${avisoDivisao ? `<p class="font-semibold text-puc-vinho">${escapeHtml(avisoDivisao)}</p>` : ""}
+        <p>Este slide não existia no material original.</p>
+        ${avisoImagem ? `<p class="text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">${escapeHtml(avisoImagem)}</p>` : ""}
+      </div>
+    `;
   }
 
   const deck = currentDeck();
@@ -1320,6 +1359,8 @@ function renderDiffOriginal(slide, ed) {
     .join("");
 
   return `
+    ${avisoImagem ? `<p class="text-xs font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-3">${escapeHtml(avisoImagem)}</p>` : ""}
+    ${avisoDivisao ? `<p class="text-xs font-semibold text-puc-vinho mb-2">${escapeHtml(avisoDivisao)}</p>` : ""}
     <h5 class="text-base font-bold ${titMudou ? "bg-red-50 text-red-900 px-2 py-1 rounded" : "text-puc-tinta"}">${escapeHtml(slide.original.titulo)}</h5>
     <ul class="list-disc pl-5 space-y-2">${listaHtml}</ul>
     ${imgsOrig.length ? `
@@ -1929,7 +1970,7 @@ function setupStep2() {
       return;
     }
 
-    const modais = ["modal-aquisicao", "modal-login", "modal-turma", "modal-status"];
+    const modais = ["modal-aquisicao", "modal-login", "modal-turma", "modal-status", "modal-apresentar"];
     if (modais.some((id) => { const el = $(id); return el && !el.classList.contains("hidden"); })) {
       return;
     }
@@ -2270,6 +2311,135 @@ function setupModais() {
       $("modal-aq-texto-copiar").select();
       document.execCommand("copy");
       $("btn-copiar-aquisicao").textContent = "Copiado!";
+    }
+  });
+
+  const btnVerPlano = $("btn-ver-conteudo-plano");
+  if (btnVerPlano) {
+    btnVerPlano.addEventListener("click", () => {
+      const prev = $("plano-reaproveitado-preview");
+      const aberto = !prev.classList.contains("hidden");
+      prev.classList.toggle("hidden", aberto);
+      btnVerPlano.innerHTML = aberto
+        ? `<i data-lucide="eye"></i> Ver conteúdo`
+        : `<i data-lucide="eye-off"></i> Ocultar conteúdo`;
+      refreshIcons();
+    });
+  }
+
+  // Modo Apresentar (escala contain com faixas pretas sem cortar nenhum slide)
+  const apresentacaoState = {
+    slides: [],
+    idx: 0,
+    wIn: 13.333,
+    hIn: 7.5,
+  };
+
+  function ajustarFrameApresentacao() {
+    const palco = $("apresentar-palco");
+    const frame = $("apresentar-frame");
+    if (!palco || !frame) return;
+    const rect = palco.getBoundingClientRect();
+    const availW = Math.max(100, rect.width - 16);
+    const availH = Math.max(100, rect.height - 16);
+    const baseW = apresentacaoState.wIn * 96;
+    const baseH = apresentacaoState.hIn * 96;
+    const escala = Math.min(availW / baseW, availH / baseH);
+    frame.style.width = `${Math.floor(baseW * escala)}px`;
+    frame.style.height = `${Math.floor(baseH * escala)}px`;
+  }
+
+  function renderSlideApresentacao() {
+    const total = apresentacaoState.slides.length;
+    if (!total) return;
+    apresentacaoState.idx = Math.max(0, Math.min(total - 1, apresentacaoState.idx));
+    $("apresentar-slide-img").src = apresentacaoState.slides[apresentacaoState.idx];
+    $("apresentar-contador").textContent = `${apresentacaoState.idx + 1} / ${total}`;
+    const ratio = (apresentacaoState.wIn / apresentacaoState.hIn).toFixed(2);
+    const formato = Math.abs(apresentacaoState.wIn / apresentacaoState.hIn - 16 / 9) < 0.08
+      ? "16:9"
+      : Math.abs(apresentacaoState.wIn / apresentacaoState.hIn - 4 / 3) < 0.08
+        ? "4:3"
+        : `${apresentacaoState.wIn}×${apresentacaoState.hIn} in (${ratio})`;
+    $("apresentar-dimensoes").textContent = `Proporção ${formato} · ajuste inteiro (contain)`;
+    ajustarFrameApresentacao();
+  }
+
+  async function abrirModoApresentar() {
+    const deck = currentDeck();
+    if (!deck) return;
+    const modal = $("modal-apresentar");
+    const loading = $("apresentar-loading");
+    modal.classList.remove("hidden");
+    loading.classList.remove("hidden");
+    document.body.style.overflow = "hidden";
+    ajustarFrameApresentacao();
+    refreshIcons();
+
+    try {
+      const payload = {
+        sessao_id: state.analise.sessao_id,
+        deck_id: deck.deck_id,
+        nome_arquivo: deck.nome_arquivo,
+        tema: state.tema,
+        preservar_design: state.preservarDesign,
+        nome_materia: $("export-materia").value.trim(),
+        nome_professor: $("export-professor").value.trim(),
+        turma_codigo: $("export-turma").value.trim(),
+        incluir_slide_referencias: $("chk-slide-referencias").checked,
+        slides: buildSlidesExportacao(deck),
+      };
+      const res = await fetch("/api/apresentar/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Falha ao renderizar apresentação.");
+      apresentacaoState.slides = data.slides || [];
+      apresentacaoState.wIn = data.slide_width_in || 13.333;
+      apresentacaoState.hIn = data.slide_height_in || 7.5;
+      apresentacaoState.idx = 0;
+      renderSlideApresentacao();
+    } catch (err) {
+      modal.classList.add("hidden");
+      document.body.style.overflow = "";
+      showAlert(`Não foi possível abrir o modo Apresentar: ${err.message}`, "error");
+    } finally {
+      loading.classList.add("hidden");
+    }
+  }
+
+  function fecharModoApresentar() {
+    $("modal-apresentar").classList.add("hidden");
+    document.body.style.overflow = "";
+  }
+
+  $("btn-apresentar-deck").addEventListener("click", abrirModoApresentar);
+  $("btn-apresentar-export").addEventListener("click", abrirModoApresentar);
+  $("btn-apresentar-fechar").addEventListener("click", fecharModoApresentar);
+  $("btn-apresentar-ant").addEventListener("click", () => {
+    apresentacaoState.idx--;
+    renderSlideApresentacao();
+  });
+  $("btn-apresentar-prox").addEventListener("click", () => {
+    apresentacaoState.idx++;
+    renderSlideApresentacao();
+  });
+  window.addEventListener("resize", () => {
+    if (!$("modal-apresentar").classList.contains("hidden")) ajustarFrameApresentacao();
+  });
+  document.addEventListener("keydown", (e) => {
+    if ($("modal-apresentar").classList.contains("hidden")) return;
+    if (e.key === "Escape") fecharModoApresentar();
+    else if (e.key === "ArrowRight" || e.key === " ") {
+      e.preventDefault();
+      apresentacaoState.idx++;
+      renderSlideApresentacao();
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      apresentacaoState.idx--;
+      renderSlideApresentacao();
     }
   });
 

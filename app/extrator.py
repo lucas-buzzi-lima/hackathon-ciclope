@@ -495,3 +495,15 @@ def extrair_bibliografia_plano(plano_texto: str | None) -> list[str]:
                 obras.append(item)
 
     return obras[:25]
+
+
+def resumir_plano_ensino(plano_texto: str | None) -> dict[str, int]:
+    """Conta Temas de Estudo (TE), Resultados de Aprendizagem (RA) e referências bibliográficas."""
+    if not plano_texto or not plano_texto.strip():
+        return {"temas": 0, "ras": 0, "bibliografia": 0}
+    temas = set(re.findall(r"\bTE\s*[-–:]?\s*\d+\b", plano_texto, flags=re.IGNORECASE))
+    if not temas:
+        temas = set(re.findall(r"\b(?:Unidade|Tema|M[oó]dulo)\s+\d+\b", plano_texto, flags=re.IGNORECASE))
+    ras = set(re.findall(r"\bRA\s*[-–:]?\s*\d+\b", plano_texto, flags=re.IGNORECASE))
+    biblio = extrair_bibliografia_plano(plano_texto)
+    return {"temas": len(temas), "ras": len(ras), "bibliografia": len(biblio)}

@@ -115,7 +115,7 @@ def test_item_4_preservacao_rigida_e_slide_continuacao(tmp_path: Path):
     assert prs_out.slides[0].shapes.title.text == "Slide Intacto"
     assert prs_out.slides[1].shapes.title.text == "Requisitos Atualizados 2026"
     assert len(prs_out.slides[1].shapes) == len(prs.slides[1].shapes)  # nenhuma caixa nova criada!
-    assert "(continuação)" in prs_out.slides[2].shapes.title.text
+    assert "(2/2)" in prs_out.slides[2].shapes.title.text
     assert any("continuação" in a for a in avisos)
 
 

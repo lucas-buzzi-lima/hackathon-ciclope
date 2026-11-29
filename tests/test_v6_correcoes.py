@@ -63,7 +63,7 @@ def test_item_7_sem_marcador_duplo_e_sem_transbordo_nos_3_templates():
             " ".join(sh.text for sh in sl.shapes if sh.has_text_frame)
             for sl in prs.slides
         ]
-        assert any("(continuação)" in t for t in titulos)
+        assert any("(2/2)" in t for t in titulos)
 
         # Falha se existir QUALQUER marcador duplicado ("• •" ou "• -") em qualquer parágrafo!
         for sl in prs.slides:
