@@ -35,6 +35,9 @@ class AlteracaoSugerida(BaseModel):
     verificada: bool = True  # False quando não há fonte externa real (abstenção honesta)
 
 
+NivelWCAG = Literal["A", "AA", "AAA"]
+
+
 class AlertaAcessibilidade(BaseModel):
     tipo: Literal[
         "fonte_pequena",
@@ -43,9 +46,19 @@ class AlertaAcessibilidade(BaseModel):
         "sem_alt_text",
         "sem_titulo",
         "visual",
+        "entrelinha",
+        "texto_justificado",
+        "linha_longa",
+        "titulo_duplicado",
+        "link_nao_descritivo",
+        "imagem_de_texto",
+        "siglas",
     ]
     severidade: Literal["alta", "media", "baixa"]
     mensagem: str
+    criterio: str | None = None
+    nivel: NivelWCAG | None = None
+    verificacao: Literal["automatica", "ia", "manual"] = "automatica"
 
 
 class ImagemSlide(BaseModel):
@@ -60,6 +73,7 @@ class SlideConteudo(BaseModel):
     topicos: list[str] = Field(default_factory=list)
     notas: str = ""
     imagens: list[ImagemSlide] = Field(default_factory=list)
+    termos_estrangeiros: list[str] = Field(default_factory=list)
 
 
 class SlideAnalise(BaseModel):
@@ -72,6 +86,7 @@ class SlideAnalise(BaseModel):
     justificativa: str
     alteracoes: list[AlteracaoSugerida] = Field(default_factory=list)
     alertas_acessibilidade: list[AlertaAcessibilidade] = Field(default_factory=list)
+    alertas_por_nivel: dict[str, list[AlertaAcessibilidade]] = Field(default_factory=dict)
     fontes: list[Fonte] = Field(default_factory=list)
     ilustracao_url: str | None = None
     ilustracao_alt: str | None = None
@@ -84,6 +99,8 @@ class DeckAnalise(BaseModel):
     resumo_geral: str
     lacunas_plano: list[str] = Field(default_factory=list)
     score_acessibilidade_antes: int = Field(ge=0, le=100)
+    nivel_wcag_alvo: NivelWCAG = "AA"
+    nivel_atingido: Literal["nenhum", "A", "AA", "AAA"] | None = None
     slides: list[SlideAnalise]
 
 
@@ -129,6 +146,7 @@ class SlideExportacao(BaseModel):
     imagens_originais: list[ImagemSlide] = Field(default_factory=list)
     tamanho_titulo_pt: int = 36
     tamanho_corpo_pt: int = 24
+    termos_estrangeiros: list[str] = Field(default_factory=list)
 
 
 TemaNome = Literal["pucpr", "moderno_claro", "alto_contraste"]
@@ -139,6 +157,7 @@ class ExportarRequest(BaseModel):
     deck_id: str
     nome_arquivo: str
     tema: TemaNome = "pucpr"
+    nivel_wcag: NivelWCAG = "AA"
     preservar_design: bool = False
     nome_materia: str = ""
     nome_professor: str = ""
@@ -157,6 +176,7 @@ class ExportarMultiplosRequest(BaseModel):
     sessao_id: str
     modo: Literal["consolidado", "zip"] = "consolidado"
     tema: TemaNome = "pucpr"
+    nivel_wcag: NivelWCAG = "AA"
     preservar_design: bool = False
     nome_materia: str = ""
     nome_professor: str = ""
@@ -171,6 +191,7 @@ class RelatorioRequest(BaseModel):
     nome_arquivo: str
     formato: Literal["html", "markdown"] = "html"
     tema: str = "academico_pucpr"
+    nivel_wcag: NivelWCAG = "AA"
     score_acessibilidade_antes: int = Field(ge=0, le=100)
     cobertura_plano: CoberturaPlano | None = None
     slides: list[SlideExportacao]
@@ -223,6 +244,7 @@ class DividirSlideRequest(BaseModel):
     topicos: list[str] = Field(default_factory=list)
     notas: str = ""
     tem_imagem: bool = False
+    nivel_wcag: NivelWCAG = "AA"
 
 
 class DividirSlideResponse(BaseModel):

@@ -27,6 +27,8 @@ const state = {
   linksSlide: {},
   solicitacoesAquisicao: {},
   tema: "pucpr",
+  nivelWcag: "AA",
+  niveisWcagData: null,
   preservarDesign: false,
   modoAuth: "login",
   modoEnvio: "atualizar", // 'atualizar' | 'criar'
@@ -90,6 +92,159 @@ const TIPO_FONTE_LABEL = {
   plano_ensino: "Bibliografia do Plano",
   verificacao_manual: "Conferência manual",
 };
+
+const ORDEM_NIVEL_WCAG = { nenhum: 0, A: 1, AA: 2, AAA: 3 };
+
+const PERFIS_WCAG_FALLBACK = {
+  A: { nivel: "A", fonte_min_corpo_pt: 18, fonte_min_titulo_pt: 28, entrelinha_min: 1.0, max_palavras: 80, max_topicos: 7 },
+  AA: { nivel: "AA", fonte_min_corpo_pt: 20, fonte_min_titulo_pt: 30, entrelinha_min: 1.0, max_palavras: 70, max_topicos: 6 },
+  AAA: { nivel: "AAA", fonte_min_corpo_pt: 24, fonte_min_titulo_pt: 32, entrelinha_min: 1.5, max_palavras: 50, max_topicos: 5 },
+};
+
+const TIPO_ALERTA_INFO = {
+  fonte_pequena: { icone: "type", label: "Tamanho de fonte (projeção)" },
+  contraste: { icone: "contrast", label: "Contraste de cores" },
+  excesso_texto: { icone: "align-left", label: "Densidade de texto" },
+  sem_alt_text: { icone: "image-off", label: "Imagem sem texto alternativo" },
+  sem_titulo: { icone: "heading", label: "Slide sem título" },
+  visual: { icone: "eye", label: "Legibilidade visual" },
+  entrelinha: { icone: "align-justify", label: "Entrelinha / espaçamento" },
+  texto_justificado: { icone: "align-justify", label: "Texto justificado" },
+  linha_longa: { icone: "move-horizontal", label: "Linha muito longa" },
+  titulo_duplicado: { icone: "copy", label: "Título duplicado" },
+  link_nao_descritivo: { icone: "link-2", label: "Link não descritivo" },
+  imagem_de_texto: { icone: "image", label: "Possível imagem de texto" },
+  siglas: { icone: "book-a", label: "Siglas / abreviações" },
+};
+
+function perfilAtualWcag() {
+  const nv = state.nivelWcag || "AA";
+  return state.niveisWcagData?.perfis?.[nv] || PERFIS_WCAG_FALLBACK[nv] || PERFIS_WCAG_FALLBACK.AA;
+}
+
+function mapaCriteriosWcag() {
+  const mapa = {};
+  (state.niveisWcagData?.criterios || []).forEach((c) => {
+    mapa[c.id] = c;
+  });
+  return mapa;
+}
+
+async function carregarNiveisWcag() {
+  try {
+    const res = await fetch("/api/niveis-wcag");
+    if (!res.ok) return;
+    state.niveisWcagData = await res.json();
+    atualizarCardsTema();
+    if (state.step === 2 && state.analise) {
+      renderStep2();
+    }
+  } catch (_) {}
+}
+
+function atualizarSeletoresNivelWcag() {
+  const nv = state.nivelWcag || "AA";
+  document.querySelectorAll(".nivel-wcag-card, .nivel-wcag-card-export").forEach((card) => {
+    const selected = card.dataset.nivelCard === nv;
+    const radio = card.querySelector('input[type="radio"]');
+    if (radio) radio.checked = selected;
+    card.classList.toggle("border-puc-vinho", selected);
+    card.classList.toggle("bg-puc-suave/60", selected);
+    card.classList.toggle("border-zinc-200", !selected);
+    card.classList.toggle("bg-white", !selected);
+  });
+}
+
+function definirNivelWcag(nivel, { salvar = true } = {}) {
+  if (!["A", "AA", "AAA"].includes(nivel)) return;
+  state.nivelWcag = nivel;
+  if (state.analise) {
+    state.analise.nivel_wcag_selecionado = nivel;
+  }
+  atualizarSeletoresNivelWcag();
+  atualizarCardsTema();
+  if (state.step === 2 && state.analise) {
+    const deck = currentDeck();
+    if (deck) renderBadgeNivelWcag(deck);
+    renderListaSlidesNav();
+    renderSlideAtual();
+    refreshIcons();
+  }
+  if (salvar) agendarAutoSave();
+}
+
+function setupSeletoresNivelWcag() {
+  document.querySelectorAll('input[name="nivel_wcag_step1"], input[name="nivel_wcag_step3"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      if (radio.checked) {
+        definirNivelWcag(radio.value);
+      }
+    });
+  });
+  atualizarSeletoresNivelWcag();
+}
+
+function obterAlertasSlideNivel(slide) {
+  if (!slide) return [];
+  const nv = state.nivelWcag || "AA";
+  if (slide.alertas_por_nivel && Array.isArray(slide.alertas_por_nivel[nv])) {
+    return slide.alertas_por_nivel[nv];
+  }
+  return slide.alertas_acessibilidade || [];
+}
+
+function inferirNivelAtingidoDeck(deck) {
+  if (deck?.nivel_atingido) return deck.nivel_atingido;
+  const alertas = (deck?.slides || []).flatMap((s) => obterAlertasSlideNivel(s));
+  const criteriosAuto = alertas.filter((a) => a.criterio && (a.verificacao || "automatica") === "automatica");
+  if (criteriosAuto.some((a) => (a.nivel || "A") === "A")) return "nenhum";
+  if (criteriosAuto.some((a) => a.nivel === "AA")) return "A";
+  if (criteriosAuto.some((a) => a.nivel === "AAA")) return "AA";
+  return "AAA";
+}
+
+function renderBadgeNivelWcag(deck) {
+  const el = $("badge-nivel-wcag");
+  const avisoDiv = $("aviso-nivel-divergente");
+  const avisoTxt = $("aviso-nivel-divergente-texto");
+  if (!el || !deck) return;
+  const alvo = state.nivelWcag || deck.nivel_wcag_alvo || "AA";
+  const ehDeckNovoSemAuditoria = deck.nivel_atingido == null && state.analise?.tem_arquivo_base === false;
+
+  if (ehDeckNovoSemAuditoria) {
+    el.className = "inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border border-zinc-300 bg-zinc-50 text-puc-tinta";
+    el.innerHTML = `<i data-lucide="info"></i><span>Nível: será medido na exportação · alvo ${escapeHtml(alvo)}</span>`;
+  } else {
+    const atingido = inferirNivelAtingidoDeck(deck);
+    const okAlvo = (ORDEM_NIVEL_WCAG[atingido] || 0) >= (ORDEM_NIVEL_WCAG[alvo] || 2);
+    const labelAtingido = atingido === "nenhum" ? "Nenhum" : atingido;
+    el.className = okAlvo
+      ? "inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border border-emerald-300 bg-emerald-50 text-emerald-900"
+      : "inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border border-amber-300 bg-amber-50 text-amber-900";
+    el.innerHTML = `<i data-lucide="${okAlvo ? "shield-check" : "shield-alert"}"></i><span>Deck original atinge: ${escapeHtml(labelAtingido)} · alvo ${escapeHtml(alvo)}</span>`;
+  }
+
+  if (avisoDiv && avisoTxt) {
+    const nivelGerado = deck.nivel_wcag_alvo;
+    if (nivelGerado && alvo !== nivelGerado) {
+      avisoTxt.textContent = `As sugestões da IA foram geradas para o nível ${nivelGerado}. Os alertas já mostram o nível ${alvo}; para sugestões no nível ${alvo}, refaça a análise.`;
+      avisoDiv.classList.remove("hidden");
+    } else {
+      avisoDiv.classList.add("hidden");
+    }
+  }
+}
+
+function slideAbaixoDoNivelAlvo(slide) {
+  const alvo = state.nivelWcag || "AA";
+  const lim = ORDEM_NIVEL_WCAG[alvo] || 2;
+  return obterAlertasSlideNivel(slide).some((a) => {
+    if (!a.criterio) return false;
+    if ((a.verificacao || "automatica") !== "automatica") return false;
+    const nv = a.nivel || mapaCriteriosWcag()[a.criterio]?.nivel || "AA";
+    return (ORDEM_NIVEL_WCAG[nv] || 2) <= lim;
+  });
+}
 
 function authHeaders(extra = {}) {
   const h = { ...extra };
@@ -465,6 +620,8 @@ window.abrirRevisaoSalva = async function (revisaoId) {
     state.decisoes = rev.decisoes || {};
     state.edicoes = rev.edicoes || {};
     state.tema = rev.tema || "pucpr";
+    state.nivelWcag = rev.analise?.nivel_wcag_selecionado || rev.analise?.decks?.[0]?.nivel_wcag_alvo || "AA";
+    atualizarSeletoresNivelWcag();
     state.preservarDesign = Boolean(rev.preservar_design);
     state.solicitacoesAquisicao = rev.solicitacoes_aquisicao || {};
     inicializarFontesELayout(rev.analise);
@@ -487,6 +644,7 @@ async function salvarRevisaoAtual(silencioso = false) {
   const deck = currentDeck();
   if (!state.token || !state.turmaAtivaId || !state.analise || !deck) return;
   try {
+    state.analise.nivel_wcag_selecionado = state.nivelWcag;
     const res = await fetch("/api/revisoes", {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
@@ -499,6 +657,7 @@ async function salvarRevisaoAtual(silencioso = false) {
         decisoes: state.decisoes,
         edicoes: state.edicoes,
         tema: state.tema,
+        nivel_wcag: state.nivelWcag || "AA",
         preservar_design: state.preservarDesign,
         solicitacoes_aquisicao: state.solicitacoesAquisicao,
       }),
@@ -834,6 +993,7 @@ function setupStep1() {
       if (planoTexto) fd.append("plano_texto", planoTexto);
       const turma = currentTurma();
       if (turma?.materia) fd.append("nome_materia", turma.materia);
+      fd.append("nivel_wcag", state.nivelWcag || "AA");
 
       const data = await executarJobComProgressoReal(
         "/api/gerar-apresentacao/iniciar",
@@ -911,6 +1071,7 @@ function setupStep1() {
       }
       const escopoEl = document.querySelector('input[name="escopo_analise"]:checked');
       fd.append("escopo_analise", escopoEl ? escopoEl.value : "aula_unica");
+      fd.append("nivel_wcag", state.nivelWcag || "AA");
       state.arquivosDecks.forEach((f) => fd.append("decks", f));
 
       const data = await executarAnaliseComProgressoReal(fd);
@@ -962,6 +1123,7 @@ function renderStep2() {
   $("deck-titulo").textContent = deck.nome_arquivo;
   $("deck-resumo").innerHTML = renderTextoExpansivel(deck.resumo_geral);
   $("score-acessibilidade-badge").textContent = `Acessibilidade original: ${deck.score_acessibilidade_antes}/100`;
+  renderBadgeNivelWcag(deck);
 
   renderMatrizCobertura();
   renderListaSlidesNav();
@@ -1266,8 +1428,11 @@ function slideCorrespondeFiltro(deck, slide, filtro) {
       st === "acessibilidade" ||
       st === "ambos" ||
       Boolean(state.layoutSlide[k]?.transborda) ||
-      (slide.alertas_acessibilidade && slide.alertas_acessibilidade.length > 0)
+      obterAlertasSlideNivel(slide).length > 0
     );
+  }
+  if (filtro === "abaixo_alvo") {
+    return slideAbaixoDoNivelAlvo(slide);
   }
   if (filtro === "pendente") {
     return (state.decisoes[k] || "pendente") === "pendente";
@@ -1319,6 +1484,7 @@ function renderListaSlidesNav() {
     { id: "pendente", label: "Pendente" },
     { id: "desatualizado", label: "Conteúdo" },
     { id: "acessibilidade", label: "Acessibilidade" },
+    { id: "abaixo_alvo", label: "Abaixo do nível alvo" },
     { id: "novos", label: "Novos" },
   ];
 
@@ -1580,15 +1746,23 @@ function atualizarPreviewEVerificacaoLayout() {
       : `Tamanho recomendado: ${rec.corpoPt}pt (aplicado automaticamente)`;
   }
 
-  const avisoIlegivel = f.corpoPt < FONTE_MINIMA || f.tituloPt < FONTE_MINIMA;
-  $("aviso-fonte-ilegivel").classList.toggle("hidden", !avisoIlegivel);
+  const perfilWcag = perfilAtualWcag();
+  const minCorpoPt = perfilWcag.fonte_min_corpo_pt || FONTE_MINIMA;
+  const minTituloPt = perfilWcag.fonte_min_titulo_pt || FONTE_MINIMA;
+  const avisoIlegivel = f.corpoPt < minCorpoPt || f.tituloPt < minTituloPt;
+  const avisoEl = $("aviso-fonte-ilegivel");
+  if (avisoEl) {
+    avisoEl.textContent = `Pode ficar ilegível em projeção (mínimo recomendado pelo Lúmen no nível ${state.nivelWcag}: ${minCorpoPt}pt para corpo e ${minTituloPt}pt para título; a WCAG não fixa tamanho).`;
+    avisoEl.classList.toggle("hidden", !avisoIlegivel);
+  }
 
-  // Pré-visualização proporcional ao vivo (fator ~0.48 para caber no preview 16:9)
+  // Pré-visualização proporcional ao vivo (fator ~0.5 para caber no preview 16:9)
   const titPx = Math.max(12, Math.round(f.tituloPt * 0.5));
   const corpoPx = Math.max(10, Math.round(f.corpoPt * 0.5));
   $("preview-slide-titulo").textContent = ed.titulo || "Título do slide";
   $("preview-slide-titulo").style.fontSize = `${titPx}px`;
   $("preview-slide-topicos").style.fontSize = `${corpoPx}px`;
+  $("preview-slide-topicos").style.lineHeight = String(perfilWcag.entrelinha_min || 1.25);
   $("preview-slide-topicos").innerHTML = (ed.topicos || [])
     .map((t) => `<li>${escapeHtml(t)}</li>`)
     .join("");
@@ -1805,7 +1979,7 @@ function renderSlideAtual() {
   }
 
   // Divulgação progressiva: 3) Alertas de acessibilidade (recolhida por padrão)
-  const alertas = slide.alertas_acessibilidade || [];
+  const alertas = obterAlertasSlideNivel(slide);
   $("det-acessibilidade").open = false;
   $("resumo-det-acessibilidade").textContent = alertas.length
     ? `Alertas de acessibilidade (${alertas.length})`
@@ -1813,10 +1987,70 @@ function renderSlideAtual() {
 
   const alertasEl = $("painel-alertas-acessibilidade");
   if (!alertas.length) {
-    alertasEl.innerHTML = `<p class="text-emerald-700 font-medium">Nenhum alerta de acessibilidade detectado neste slide.</p>`;
+    alertasEl.innerHTML = `<p class="text-emerald-700 font-medium inline-flex items-center gap-1.5"><i data-lucide="check-circle-2"></i><span>Nenhum alerta de acessibilidade detectado neste slide.</span></p>`;
   } else {
-    alertasEl.innerHTML = alertas
-      .map((a) => `<p class="text-puc-tinta">• ${escapeHtml(a.mensagem)}</p>`)
+    const mapaCrit = mapaCriteriosWcag();
+    const grupos = new Map();
+    alertas.forEach((a) => {
+      const chave = a.criterio || "__heuristica__";
+      if (!grupos.has(chave)) grupos.set(chave, []);
+      grupos.get(chave).push(a);
+    });
+
+    alertasEl.innerHTML = Array.from(grupos.entries())
+      .map(([chave, itens]) => {
+        let cabHtml = "";
+        if (chave === "__heuristica__") {
+          cabHtml = `
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-zinc-200">
+              <span class="font-semibold text-xs text-puc-tinta">Recomendações do Lúmen para projeção (não é critério WCAG)</span>
+            </div>
+          `;
+        } else {
+          const infoCrit = mapaCrit[chave];
+          const nomePt = infoCrit?.nome_pt || "Critério WCAG 2.2";
+          const nvCrit = infoCrit?.nivel || itens[0]?.nivel || "";
+          const tituloGrupo = `${chave} ${nomePt}${nvCrit ? ` — ${nvCrit}` : ""}`;
+          const linkHtml = infoCrit?.url
+            ? `<a href="${escapeHtml(infoCrit.url)}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 text-xs font-semibold text-puc-vinho hover:underline"><span>Documentação W3C</span><i data-lucide="external-link"></i></a>`
+            : "";
+          cabHtml = `
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-zinc-200">
+              <span class="font-semibold text-xs text-puc-tinta">${escapeHtml(tituloGrupo)}</span>
+              ${linkHtml}
+            </div>
+          `;
+        }
+
+        const listaHtml = itens
+          .map((a) => {
+            const infoTipo = TIPO_ALERTA_INFO[a.tipo] || { icone: "alert-triangle", label: a.tipo };
+            const isManual = a.verificacao === "manual";
+            const badgeManual = isManual
+              ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-900 border border-amber-300 shrink-0"><i data-lucide="help-circle"></i><span>Verificar manualmente</span></span>`
+              : "";
+            return `
+              <li class="flex items-start gap-2 text-sm text-puc-tinta">
+                <i data-lucide="${infoTipo.icone}" class="mt-0.5 text-puc-vinho shrink-0"></i>
+                <div class="space-y-1 flex-1 min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-xs font-semibold text-puc-apoio">${escapeHtml(infoTipo.label)}</span>
+                    ${badgeManual}
+                  </div>
+                  <p class="leading-snug">${escapeHtml(a.mensagem)}</p>
+                </div>
+              </li>
+            `;
+          })
+          .join("");
+
+        return `
+          <div class="rounded-xl border border-zinc-200 bg-puc-papel p-3 space-y-2">
+            ${cabHtml}
+            <ul class="space-y-2">${listaHtml}</ul>
+          </div>
+        `;
+      })
       .join("");
   }
 
@@ -2171,6 +2405,7 @@ function setupStep2() {
           topicos: ed.topicos,
           notas: ed.notas,
           tem_imagem: temImgDiv,
+          nivel_wcag: state.nivelWcag || "AA",
         }),
       });
       const data = await res.json();
@@ -2469,6 +2704,7 @@ function renderStep3() {
   }
 
   renderIndiceReferenciasEtapa3(deck);
+  atualizarSeletoresNivelWcag();
   atualizarCardsTema();
 }
 
@@ -2580,7 +2816,28 @@ function atualizarCardsTema() {
     card.className = `tema-card cursor-pointer rounded-xl border-2 p-4 space-y-2.5 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2 ${
       selected ? "border-puc-vinho bg-puc-suave/60" : "border-zinc-200 hover:border-zinc-300"
     }`;
+
+    const infoEl = card.querySelector("[data-tema-contraste]");
+    if (infoEl) {
+      const temaKey = infoEl.dataset.temaContraste;
+      const temaInfo = state.niveisWcagData?.temas?.[temaKey];
+      const nv = state.nivelWcag || "AA";
+      if (temaInfo) {
+        const passa = Boolean(temaInfo.passa_por_nivel?.[nv]);
+        const piorFmt = String(temaInfo.pior_contraste).replace(".", ",");
+        const statusHtml = passa
+          ? `<span class="inline-flex items-center gap-1 text-emerald-800 font-semibold"><i data-lucide="check-circle-2"></i><span>Passa em ${escapeHtml(nv)}</span></span>`
+          : `<span class="inline-flex items-center gap-1 text-amber-800 font-semibold"><i data-lucide="alert-triangle"></i><span>Cores serão ajustadas para atingir ${escapeHtml(nv)}</span></span>`;
+        infoEl.innerHTML = `
+          <div>Pior contraste: <strong class="text-puc-tinta">${escapeHtml(piorFmt)}:1</strong></div>
+          <div>${statusHtml}</div>
+        `;
+      } else {
+        infoEl.innerHTML = "";
+      }
+    }
   });
+  refreshIcons();
 }
 
 function buildSlidesExportacao(deck) {
@@ -2605,6 +2862,7 @@ function buildSlidesExportacao(deck) {
       imagens_originais: s.original ? (s.original.imagens || []) : [],
       tamanho_titulo_pt: f.tituloPt,
       tamanho_corpo_pt: f.corpoPt,
+      termos_estrangeiros: s.sugerido?.termos_estrangeiros || [],
     };
   });
 }
@@ -2680,6 +2938,7 @@ function setupStep3() {
         sessao_id: state.analise.sessao_id,
         modo: modoSel,
         tema: state.tema,
+        nivel_wcag: state.nivelWcag || "AA",
         preservar_design: state.preservarDesign,
         nome_materia: $("export-materia").value.trim(),
         nome_professor: $("export-professor").value.trim(),
@@ -2699,6 +2958,7 @@ function setupStep3() {
       deck_id: deck.deck_id,
       nome_arquivo: deck.nome_arquivo,
       tema: state.tema,
+      nivel_wcag: state.nivelWcag || "AA",
       preservar_design: state.preservarDesign,
       nome_materia: $("export-materia").value.trim(),
       nome_professor: $("export-professor").value.trim(),
@@ -2714,6 +2974,7 @@ function setupStep3() {
     nome_arquivo: deck.nome_arquivo,
     formato,
     tema: state.tema || "academico_pucpr",
+    nivel_wcag: state.nivelWcag || "AA",
     score_acessibilidade_antes: deck.score_acessibilidade_antes,
     cobertura_plano: state.analise.cobertura_plano,
     slides: buildSlidesExportacao(deck),
@@ -3086,6 +3347,7 @@ function setupModais() {
         deck_id: deck.deck_id,
         nome_arquivo: deck.nome_arquivo,
         tema: state.tema,
+        nivel_wcag: state.nivelWcag || "AA",
         preservar_design: state.preservarDesign,
         nome_materia: $("export-materia").value.trim(),
         nome_professor: $("export-professor").value.trim(),
@@ -3471,7 +3733,9 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.addEventListener("click", () => goToStep(Number(btn.dataset.stepBtn)));
   });
   carregarStatusSistema();
+  carregarNiveisWcag();
   restaurarSessaoAuth();
+  setupSeletoresNivelWcag();
   setupStep1();
   setupDropzonesUpload();
   setupStep2();

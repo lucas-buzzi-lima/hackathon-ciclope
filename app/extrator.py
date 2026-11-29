@@ -16,6 +16,7 @@ import pymupdf
 from pptx import Presentation
 from pptx.enum.dml import MSO_FILL
 from pptx.enum.shapes import MSO_SHAPE_TYPE, PP_PLACEHOLDER
+from pptx.enum.text import PP_ALIGN
 
 from app.schemas import ImagemSlide, SlideConteudo
 
@@ -53,6 +54,15 @@ class SlideExtraido:
     pares_cores: list[tuple] = field(default_factory=list)
     total_palavras: int = 0
     tem_titulo: bool = False
+    entrelinhas: list[float] = field(default_factory=list)
+    tem_texto_justificado: bool = False
+    max_chars_linha_estimado: int | None = None
+    espacos_paragrafo: list[float] = field(default_factory=list)
+    urls_cruas: list[str] = field(default_factory=list)
+    links: list[tuple[str, str]] = field(default_factory=list)
+    possivel_imagem_de_texto: bool = False
+    entrelinha_implicita: bool = False
+    espaco_paragrafo_implicito: bool = False
 
     def to_slide_conteudo(self) -> SlideConteudo:
         return SlideConteudo(
@@ -160,6 +170,28 @@ def _rgb_de_int_pdf(cor_int: int | None) -> RGB | None:
     return (r, g, b)
 
 
+_URL_CRUA_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"'\]\)]+", re.IGNORECASE)
+
+_ALINHAMENTOS_JUSTIFICADOS = {
+    a
+    for nome in ("JUSTIFY", "JUSTIFY_LOW", "DISTRIBUTE", "THAI_DISTRIBUTE")
+    if (a := getattr(PP_ALIGN, nome, None)) is not None
+}
+
+
+def _largura_media_char_in(tamanho_pt: float) -> float:
+    """Fórmula copiada de app/verificador_layout.py (_largura_media_char_in) sem editar o arquivo do Dev A."""
+    pt = max(1.0, float(tamanho_pt))
+    return (pt / 72.0) * 0.56
+
+
+def _extrair_urls_cruas_texto(texto: str, destino: list[str]) -> None:
+    for match in _URL_CRUA_RE.findall(texto or ""):
+        limpa = match.rstrip(".,;:!?)")
+        if limpa and limpa not in destino:
+            destino.append(limpa)
+
+
 # --------------------------------------------------------------------------- extração de PPTX
 
 
@@ -177,6 +209,7 @@ def extrair_pptx(
         pasta_img.mkdir(parents=True, exist_ok=True)
 
     prs = Presentation(str(caminho))
+    area_slide_emu = max(1.0, float(prs.slide_width or 1) * float(prs.slide_height or 1))
     slides_out: list[SlideExtraido] = []
 
     for idx, slide in enumerate(prs.slides, start=1):
@@ -189,6 +222,15 @@ def extrair_pptx(
         imagens: list[ImagemExtraida] = []
         tamanhos_pt: list[float] = []
         pares_cores: list[tuple[RGB, RGB]] = []
+        entrelinhas: list[float] = []
+        espacos_paragrafo: list[float] = []
+        urls_cruas: list[str] = []
+        links: list[tuple[str, str]] = []
+        tem_texto_justificado = False
+        max_chars_linha_estimado: int | None = None
+        tem_imagem_grande = False
+        entrelinha_implicita = False
+        espaco_paragrafo_implicito = False
         img_seq = 0
 
         for shape in _iterar_shapes(slide.shapes):
@@ -197,6 +239,12 @@ def extrair_pptx(
                 img_seq += 1
                 img_id = f"img-{slide_id}-{img_seq}"
                 alt = _extrair_alt_text_shape(shape)
+                try:
+                    area_img = max(0, int(shape.width)) * max(0, int(shape.height))
+                    if (area_img / area_slide_emu) >= 0.35:
+                        tem_imagem_grande = True
+                except Exception:
+                    pass
                 caminho_salvo: str | None = None
                 mime = "image/png"
                 try:
@@ -220,13 +268,24 @@ def extrair_pptx(
                     linha = " | ".join(c for c in celulas if c)
                     if linha:
                         topicos.append(linha)
+                        _extrair_urls_cruas_texto(linha, urls_cruas)
                     for c in row.cells:
                         for p in c.text_frame.paragraphs:
+                            if p.alignment in _ALINHAMENTOS_JUSTIFICADOS and p.text.strip():
+                                tem_texto_justificado = True
                             if p.font.size is not None:
                                 tamanhos_pt.append(round(p.font.size.pt, 1))
                             for run in p.runs:
                                 if run.font.size is not None:
                                     tamanhos_pt.append(round(run.font.size.pt, 1))
+                                try:
+                                    addr = run.hyperlink.address if run.hyperlink else None
+                                except Exception:
+                                    addr = None
+                                if addr:
+                                    par_link = (_limpar_texto(run.text), addr.strip())
+                                    if par_link not in links:
+                                        links.append(par_link)
                 continue
 
             # Textos
@@ -235,11 +294,22 @@ def extrair_pptx(
 
             fundo_shape = _cor_fundo_fill(getattr(shape, "fill", None)) or fundo_slide
             eh_tit = _eh_shape_titulo(shape, title_shape)
+            try:
+                largura_shape_in = float(shape.width) / 914400.0 if shape.width else 0.0
+            except Exception:
+                largura_shape_in = 0.0
 
-            for p in shape.text_frame.paragraphs:
-                txt = _limpar_texto(p.text)
-                if not txt:
-                    continue
+            paragrafos_nao_vazios = [
+                (p, _limpar_texto(p.text))
+                for p in shape.text_frame.paragraphs
+                if _limpar_texto(p.text)
+            ]
+            qtd_paragrafos_caixa = len(paragrafos_nao_vazios)
+
+            for p_idx, (p, txt) in enumerate(paragrafos_nao_vazios):
+                _extrair_urls_cruas_texto(txt, urls_cruas)
+                if p.alignment in _ALINHAMENTOS_JUSTIFICADOS:
+                    tem_texto_justificado = True
 
                 tam_p = round(p.font.size.pt, 1) if p.font.size is not None else None
                 bold_p = bool(p.font.bold)
@@ -250,19 +320,72 @@ def extrair_pptx(
                 if cor_p is not None:
                     pares_cores.append((cor_p, fundo_shape, tam_p, bold_p))
 
+                tamanhos_paragrafo: list[float] = [tam_p] if tam_p is not None else []
                 for run in p.runs:
                     if not run.text.strip():
                         continue
                     tam_r = round(run.font.size.pt, 1) if run.font.size is not None else tam_p
                     bold_r = bool(run.font.bold) if run.font.bold is not None else bold_p
                     if run.font.size is not None:
-                        tamanhos_pt.append(round(run.font.size.pt, 1))
+                        tam_run_pt = round(run.font.size.pt, 1)
+                        tamanhos_pt.append(tam_run_pt)
+                        tamanhos_paragrafo.append(tam_run_pt)
                     cor_r = _rgb_de_cor_pptx(run.font.color)
                     if cor_r is not None:
                         pares_cores.append((cor_r, fundo_shape, tam_r, bold_r))
                     elif fundo_shape != (255, 255, 255) and cor_p is None:
                         # Fundo colorido com cor de texto padrão (preto)
                         pares_cores.append(((0, 0, 0), fundo_shape, tam_r, bold_r))
+                    try:
+                        addr = run.hyperlink.address if run.hyperlink else None
+                    except Exception:
+                        addr = None
+                    if addr:
+                        par_link = (_limpar_texto(run.text), addr.strip())
+                        if par_link not in links:
+                            links.append(par_link)
+
+                tam_efetivo = min(tamanhos_paragrafo) if tamanhos_paragrafo else None
+
+                # Estimativa de caracteres por linha (ignora título; usa min(len real, capacidade da caixa))
+                if not eh_tit and largura_shape_in > 0 and tam_efetivo is not None and tam_efetivo > 0:
+                    capacidade = int(largura_shape_in / _largura_media_char_in(tam_efetivo))
+                    chars_est = min(len(txt), capacidade)
+                    if max_chars_linha_estimado is None or chars_est > max_chars_linha_estimado:
+                        max_chars_linha_estimado = chars_est
+
+                # Entrelinha e espaço entre parágrafos (apenas parágrafos de corpo; ignora título)
+                if not eh_tit:
+                    entrelinha_p: float | None = None
+                    ls = p.line_spacing
+                    if ls is None:
+                        entrelinha_p = 1.0
+                        entrelinha_implicita = True
+                    elif hasattr(ls, "pt"):
+                        if tam_efetivo and tam_efetivo > 0:
+                            entrelinha_p = round(float(ls.pt) / tam_efetivo, 2)
+                    elif isinstance(ls, (int, float)) and ls > 0:
+                        val_ls = float(ls)
+                        if val_ls > 100:
+                            if tam_efetivo and tam_efetivo > 0:
+                                entrelinha_p = round((val_ls / 12700.0) / tam_efetivo, 2)
+                        else:
+                            entrelinha_p = round(val_ls, 2)
+                    if entrelinha_p is not None:
+                        entrelinhas.append(entrelinha_p)
+
+                    # Espaço entre parágrafos: apenas caixas com 2+ parágrafos, ignorando o último
+                    if qtd_paragrafos_caixa >= 2 and p_idx < qtd_paragrafos_caixa - 1:
+                        sp = p.space_after if p.space_after is not None else p.space_before
+                        if sp is None:
+                            espacos_paragrafo.append(0.0)
+                            espaco_paragrafo_implicito = True
+                        elif hasattr(sp, "pt"):
+                            if float(sp.pt) == 0.0:
+                                espacos_paragrafo.append(0.0)
+                            elif tam_efetivo and tam_efetivo > 0:
+                                altura_linha_pt = tam_efetivo * (entrelinha_p if entrelinha_p else 1.0)
+                                espacos_paragrafo.append(round(float(sp.pt) / altura_linha_pt, 2))
 
                 if eh_tit and not titulo:
                     titulo = txt.replace("\n", " ")
@@ -280,6 +403,7 @@ def extrair_pptx(
 
         # Dedup mantendo ordem nos pares de cores
         pares_unicos = list(dict.fromkeys(pares_cores))
+        total_palavras = _contar_palavras(titulo, topicos)
 
         slides_out.append(
             SlideExtraido(
@@ -292,8 +416,17 @@ def extrair_pptx(
                 imagens=imagens,
                 menor_fonte_pt=min(tamanhos_pt) if tamanhos_pt else None,
                 pares_cores=pares_unicos,
-                total_palavras=_contar_palavras(titulo, topicos),
+                total_palavras=total_palavras,
                 tem_titulo=bool(titulo.strip()),
+                entrelinhas=entrelinhas,
+                tem_texto_justificado=tem_texto_justificado,
+                max_chars_linha_estimado=max_chars_linha_estimado,
+                espacos_paragrafo=espacos_paragrafo,
+                urls_cruas=urls_cruas,
+                links=links,
+                possivel_imagem_de_texto=bool(tem_imagem_grande and total_palavras == 0),
+                entrelinha_implicita=entrelinha_implicita,
+                espaco_paragrafo_implicito=espaco_paragrafo_implicito,
             )
         )
 
@@ -332,17 +465,37 @@ def extrair_pdf_slides(
             linhas_com_fonte: list[tuple[str, float]] = []
             tamanhos_pt: list[float] = []
             pares_cores: list[tuple[RGB, RGB]] = []
+            urls_cruas: list[str] = []
+            links: list[tuple[str, str]] = []
+            max_chars_linha_estimado: int | None = None
+            area_imgs_pdf = 0.0
+            area_pagina_pdf = max(1.0, float(page.rect.width) * float(page.rect.height))
             fundo_padrao: RGB = (255, 255, 255)
 
             for bloco in dados.get("blocks", []):
+                if bloco.get("type") == 1:
+                    bbox = bloco.get("bbox")
+                    if bbox and len(bbox) == 4:
+                        area_imgs_pdf += max(0.0, float(bbox[2]) - float(bbox[0])) * max(
+                            0.0, float(bbox[3]) - float(bbox[1])
+                        )
+                    continue
                 if bloco.get("type") != 0:
                     continue
+                bbox_txt = bloco.get("bbox")
+                largura_bloco_in = (
+                    max(0.0, float(bbox_txt[2]) - float(bbox_txt[0])) / 72.0
+                    if bbox_txt and len(bbox_txt) == 4
+                    else 0.0
+                )
                 for linha in bloco.get("lines", []):
                     spans = linha.get("spans", [])
                     texto_linha = _limpar_texto("".join(s.get("text", "") for s in spans))
                     if not texto_linha:
                         continue
+                    _extrair_urls_cruas_texto(texto_linha, urls_cruas)
                     maior_span = 0.0
+                    menor_span_linha: float | None = None
                     for s in spans:
                         if not s.get("text", "").strip():
                             continue
@@ -350,12 +503,32 @@ def extrair_pdf_slides(
                         if sz > 0:
                             tamanhos_pt.append(sz)
                             maior_span = max(maior_span, sz)
+                            menor_span_linha = sz if menor_span_linha is None else min(menor_span_linha, sz)
                         cor = _rgb_de_int_pdf(s.get("color"))
                         if cor is not None:
                             tam_span = round(float(sz), 1) if sz and sz > 0 else None
                             bold_span = bool(int(s.get("flags") or 0) & 16)
                             pares_cores.append((cor, fundo_padrao, tam_span, bold_span))
+                    eh_primeira_titulo = len(linhas_com_fonte) == 0 and maior_span >= 16.0
+                    if not eh_primeira_titulo and largura_bloco_in > 0 and menor_span_linha and menor_span_linha > 0:
+                        capacidade = int(largura_bloco_in / _largura_media_char_in(menor_span_linha))
+                        chars_est = min(len(texto_linha), capacidade)
+                        if max_chars_linha_estimado is None or chars_est > max_chars_linha_estimado:
+                            max_chars_linha_estimado = chars_est
                     linhas_com_fonte.append((texto_linha, maior_span))
+
+            try:
+                for lnk in page.get_links():
+                    uri = (lnk.get("uri") or "").strip()
+                    if not uri:
+                        continue
+                    rect_lnk = lnk.get("from")
+                    txt_lnk = _limpar_texto(page.get_textbox(rect_lnk)) if rect_lnk else ""
+                    par_lnk = (txt_lnk, uri)
+                    if par_lnk not in links:
+                        links.append(par_lnk)
+            except Exception:
+                pass
 
             titulo = ""
             topicos: list[str] = []
@@ -376,6 +549,9 @@ def extrair_pdf_slides(
                 pix.save(str(destino))
                 pagina_png = str(destino)
 
+            total_palavras = _contar_palavras(titulo, topicos)
+            cobertura_img_pdf = min(1.0, area_imgs_pdf / area_pagina_pdf)
+
             slides_out.append(
                 SlideExtraido(
                     id=slide_id,
@@ -388,8 +564,12 @@ def extrair_pdf_slides(
                     pagina_imagem_caminho=pagina_png,
                     menor_fonte_pt=min(tamanhos_pt) if tamanhos_pt else None,
                     pares_cores=list(dict.fromkeys(pares_cores)),
-                    total_palavras=_contar_palavras(titulo, topicos),
+                    total_palavras=total_palavras,
                     tem_titulo=bool(titulo.strip()),
+                    max_chars_linha_estimado=max_chars_linha_estimado,
+                    urls_cruas=urls_cruas,
+                    links=links,
+                    possivel_imagem_de_texto=bool(cobertura_img_pdf > 0.60 and total_palavras < 15),
                 )
             )
 

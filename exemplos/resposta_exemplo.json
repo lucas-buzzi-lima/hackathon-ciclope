@@ -104,7 +104,10 @@
             {
               "tipo": "contraste",
               "severidade": "alta",
-              "mensagem": "Subtítulo em cinza claro (#A8A8A8) sobre fundo branco tem razão de contraste 2.4:1 (mínimo WCAG AA: 4.5:1)."
+              "mensagem": "Subtítulo em cinza claro (#A8A8A8) sobre fundo branco tem razão de contraste 2.4:1 (mínimo WCAG AA: 4.5:1).",
+              "criterio": "1.4.3",
+              "nivel": "AA",
+              "verificacao": "automatica"
             }
           ],
           "fontes": [
@@ -206,17 +209,26 @@
             {
               "tipo": "fonte_pequena",
               "severidade": "alta",
-              "mensagem": "Menor fonte detectada: 11pt (recomendado mínimo 18pt para leitura em sala de aula)."
+              "mensagem": "Menor fonte detectada: 11pt (recomendado mínimo 18pt para leitura em sala de aula).",
+              "criterio": null,
+              "nivel": null,
+              "verificacao": "automatica"
             },
             {
               "tipo": "excesso_texto",
               "severidade": "media",
-              "mensagem": "Slide com 98 palavras em 6 tópicos longos (recomendado até 80 palavras)."
+              "mensagem": "Slide com 98 palavras em 6 tópicos longos (recomendado até 80 palavras).",
+              "criterio": null,
+              "nivel": null,
+              "verificacao": "automatica"
             },
             {
               "tipo": "sem_alt_text",
               "severidade": "alta",
-              "mensagem": "1 imagem sem texto alternativo (alt-text) para leitores de tela."
+              "mensagem": "1 imagem sem texto alternativo (alt-text) para leitores de tela.",
+              "criterio": "1.1.1",
+              "nivel": "A",
+              "verificacao": "automatica"
             }
           ],
           "fontes": [

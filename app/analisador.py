@@ -22,8 +22,9 @@ from google.genai import types
 from pydantic import BaseModel, Field, ValidationError
 
 from app import ia, link_checker
-from app.acessibilidade import auditar_deck
+from app.acessibilidade import auditar_deck, calcular_nivel_atingido
 from app.extrator import SlideExtraido, extrair_bibliografia_plano
+from app.niveis_wcag import CRITERIOS_WCAG, NIVEIS, obter_perfil
 from app.verificador_layout import (
     ALTURA_CORPO_IN,
     LARGURA_CORPO_SEM_IMG_IN,
@@ -68,6 +69,7 @@ class _SlideIASaida(BaseModel):
     alteracoes: list[AlteracaoSugerida] = Field(default_factory=list)
     fontes: list[Fonte] = Field(default_factory=list)
     alts_imagens: dict[str, str] = Field(default_factory=dict)
+    termos_estrangeiros: list[str] = Field(default_factory=list)
 
 
 class _LoteIASaida(BaseModel):
@@ -179,10 +181,116 @@ def gerar_url_busca_biblioteca(titulo: str | None) -> str | None:
     return f"https://pergamum-biblioteca.pucpr.br/?termo={termo}"
 
 
-def _url_permitida(url_norm: str, urls_grounding: set[str], urls_plano: set[str]) -> bool:
+_URLS_WCAG_TABELA: set[str] = {
+    _normalizar_url(c.url) for c in CRITERIOS_WCAG.values() if c.url
+} - {""}
+_CRITERIO_ID_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
+
+
+def _url_permitida(
+    url_norm: str,
+    urls_grounding: set[str],
+    urls_plano: set[str],
+    *,
+    permitir_wcag_tabela: bool = False,
+) -> bool:
     if not url_norm:
         return False
-    return url_norm in urls_grounding or url_norm in urls_plano
+    if url_norm in urls_grounding or url_norm in urls_plano:
+        return True
+    if permitir_wcag_tabela and url_norm in _URLS_WCAG_TABELA:
+        return True
+    return False
+
+
+def _anexar_referencias_wcag_deterministicas(
+    alteracoes: list[AlteracaoSugerida],
+    alertas_slide: list[AlertaAcessibilidade],
+) -> list[AlteracaoSugerida]:
+    """Acrescenta deterministicamente referências oficiais de CRITERIOS_WCAG (após blindagem)
+    para alterações de categoria 'acessibilidade'. A IA nunca escreve URLs do W3C.
+
+    Anexa apenas:
+      (a) os critérios citados explicitamente em `motivo`/`para_o_que_muda`;
+      (b) ou, se não houver citação, o critério do slide somente quando houver exatamente 1.
+    """
+    criterios_alertas_unicos = list(
+        dict.fromkeys(
+            a.criterio for a in alertas_slide if a.criterio and a.criterio in CRITERIOS_WCAG
+        )
+    )
+    saida: list[AlteracaoSugerida] = []
+    for alt in alteracoes:
+        if alt.categoria != "acessibilidade":
+            saida.append(alt)
+            continue
+
+        ids_encontrados = list(
+            dict.fromkeys(
+                cid
+                for cid in _CRITERIO_ID_RE.findall(f"{alt.motivo} {alt.para_o_que_muda}")
+                if cid in CRITERIOS_WCAG
+            )
+        )
+        if not ids_encontrados and len(criterios_alertas_unicos) == 1:
+            ids_encontrados = list(criterios_alertas_unicos)
+
+        novas_refs = list(alt.referencias)
+        urls_existentes = {_normalizar_url(r.url) for r in novas_refs if r.url}
+        anexou = False
+        for cid in ids_encontrados:
+            crit = CRITERIOS_WCAG[cid]
+            url_norm = _normalizar_url(crit.url)
+            if not crit.url or not _url_permitida(url_norm, set(), set(), permitir_wcag_tabela=True):
+                continue
+            if url_norm in urls_existentes:
+                continue
+            novas_refs.append(
+                Fonte(
+                    titulo=f"WCAG 2.2 — {crit.id} {crit.nome_pt}",
+                    url=crit.url,
+                    tipo="web_verificada",
+                )
+            )
+            urls_existentes.add(url_norm)
+            anexou = True
+
+        saida.append(
+            alt.model_copy(
+                update={
+                    "referencias": novas_refs,
+                    "verificada": True if anexou else alt.verificada,
+                }
+            )
+        )
+    return saida
+
+
+def _bloco_regras_wcag_prompt(nivel_wcag: str) -> str:
+    """Gera o bloco de instruções pedagógicas e de acessibilidade conforme o perfil WCAG alvo."""
+    perfil = obter_perfil(nivel_wcag)
+    linhas = [
+        f"REGRAS DE ACESSIBILIDADE WCAG 2.2 — NÍVEL ALVO {perfil.nivel}:",
+        f"- Respeite o limite pedagógico de no máximo {perfil.max_topicos} tópicos e até {perfil.max_palavras} palavras por slide.",
+        "- Em alterações de categoria 'acessibilidade', cite o número do critério WCAG no campo 'motivo' (ex.: 'conforme 1.4.3'), mas NUNCA escreva URLs da W3C/WCAG — o sistema acrescenta as referências oficiais WCAG automaticamente.",
+    ]
+    if perfil.nivel in {"AA", "AAA"}:
+        linhas.extend(
+            [
+                "- Dê títulos únicos e descritivos para cada slide (WCAG 2.4.6).",
+                "- Liste em `termos_estrangeiros` os termos em inglês/outro idioma usados no slide (ex.: `[\"framework\", \"pipeline\"]`) para marcação de idioma (WCAG 3.1.2).",
+                "- Evite referências baseadas apenas em características sensoriais ou cor (ex.: não escreva 'à direita', 'acima' ou 'em vermelho' sem identificação textual — WCAG 1.3.3 e 1.4.1).",
+            ]
+        )
+    if perfil.nivel == "AAA":
+        linhas.extend(
+            [
+                "- Escreva toda sigla por extenso no primeiro uso no slide (ex.: 'Lei Geral de Proteção de Dados (LGPD)' — WCAG 3.1.4).",
+                "- Inclua nas `notas_sugeridas` (ou `notas`) uma seção 'Glossário:' explicando termos técnicos incomuns do slide (WCAG 3.1.3).",
+                "- Inclua nas `notas_sugeridas` (ou `notas`) uma seção 'Resumo em linguagem simples:' com explicação clara em 2 a 3 frases acessíveis (WCAG 3.1.5).",
+            ]
+        )
+    return "\n".join(linhas)
 
 
 def _normalizar_texto_plano(texto: str) -> str:
@@ -447,6 +555,7 @@ def _montar_prompt_lote(
     slides: list[SlideExtraido],
     alertas_mapa: dict[str, list[AlertaAcessibilidade]],
     plano_ensino: str | None,
+    nivel_wcag: str = "AA",
 ) -> list[Any]:
     blocos_slides = []
     partes: list[Any] = []
@@ -485,9 +594,14 @@ def _montar_prompt_lote(
         else "PLANO DE ENSINO: Não enviado (faça curadoria de atualidade factual, clareza e acessibilidade)."
     )
 
+    perfil = obter_perfil(nivel_wcag)
+    regras_wcag_bloco = _bloco_regras_wcag_prompt(perfil.nivel)
+
     instrucao = f"""Você é um curador acadêmico sênior da PUCPR auxiliando um professor universitário a revisar e atualizar seus slides de aula.
 
 {plano_bloco}
+
+{regras_wcag_bloco}
 
 SLIDES DO DECK (JSON):
 {json.dumps(blocos_slides, ensure_ascii=False, indent=2)}
@@ -507,7 +621,7 @@ REGRAS ESTRITAS (OBRIGATÓRIAS):
    - `referencias`: lista de fontes reais (`titulo`, `url`, `tipo`, `trecho_evidencia`)
    - `verificada`: true/false
 4. `status_analise` deve ser um de: "ok", "desatualizado", "acessibilidade", "ambos".
-   Se houver alertas de acessibilidade detectados, simplifique os tópicos sugeridos (máximo 4-5 tópicos concisos, até 70 palavras no slide) e sugira `alts_imagens` para imagens com `alt_atual` vazio.
+   Se houver alertas de acessibilidade detectados, simplifique os tópicos sugeridos (máximo {perfil.max_topicos} tópicos concisos, até {perfil.max_palavras} palavras no slide) e sugira `alts_imagens` para imagens com `alt_atual` vazio.
 
 Responda EXCLUSIVAMENTE em JSON válido no formato:
 {{
@@ -522,7 +636,8 @@ Responda EXCLUSIVAMENTE em JSON válido no formato:
       "justificativa": "...",
       "alteracoes": [...],
       "fontes": [...],
-      "alts_imagens": {{"img-s1-1": "descrição acessível"}}
+      "alts_imagens": {{"img-s1-1": "descrição acessível"}},
+      "termos_estrangeiros": ["termo em inglês se houver"]
     }}
   ]
 }}"""
@@ -630,9 +745,15 @@ def analisar_deck(
     *,
     usar_grounding: bool = True,
     on_progress: Callable[[str, int], None] | None = None,
+    nivel_wcag: str = "AA",
 ) -> DeckAnalise:
     """Audita acessibilidade e analisa um deck completo via Gemini com blindagem anti-alucinação."""
-    alertas_mapa, score_antes = auditar_deck(slides_extraidos)
+    perfil = obter_perfil(nivel_wcag)
+    auditoria_por_nivel: dict[str, tuple[dict[str, list[AlertaAcessibilidade]], int]] = {
+        nv: auditar_deck(slides_extraidos, perfil=nv) for nv in NIVEIS
+    }
+    alertas_mapa, score_antes = auditoria_por_nivel[perfil.nivel]
+    nivel_atingido = calcular_nivel_atingido(slides_extraidos)
     urls_plano = extrair_urls_texto(plano_ensino)
 
     slides_analisados: list[SlideAnalise] = []
@@ -645,7 +766,7 @@ def analisar_deck(
             inicio_n = i + 1
             fim_n = i + len(lote)
             on_progress(f"Analisando slides {inicio_n}–{fim_n} de {len(slides_extraidos)} ({nome_arquivo})", i)
-        prompt = _montar_prompt_lote(lote, alertas_mapa, plano_ensino)
+        prompt = _montar_prompt_lote(lote, alertas_mapa, plano_ensino, nivel_wcag=perfil.nivel)
         lote_falhou_motivo: str | None = None
         _ESTADO_BUSCA_LOCAL.fallback_sem_busca = False
         try:
@@ -665,6 +786,9 @@ def analisar_deck(
         for s in lote:
             item_ia = mapa_ia.get(s.id)
             alertas_slide = list(alertas_mapa.get(s.id, []))
+            alertas_slide_por_nivel = {
+                nv: list(auditoria_por_nivel[nv][0].get(s.id, [])) for nv in NIVEIS
+            }
             original = s.to_slide_conteudo()
 
             if item_ia is None:
@@ -672,9 +796,9 @@ def analisar_deck(
                     original.titulo, original.topicos, tem_imagem=bool(original.imagens)
                 )
                 if lay.transborda:
-                    alertas_slide.append(
-                        AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)
-                    )
+                    al_lay = AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)
+                    alertas_slide.append(al_lay)
+                    alertas_slide_por_nivel[perfil.nivel].append(al_lay)
                 if lote_falhou_motivo == "timeout":
                     justif_fallback = "A IA não respondeu a tempo para este lote; revise este slide manualmente."
                 elif lote_falhou_motivo == "json":
@@ -692,6 +816,7 @@ def analisar_deck(
                         justificativa=justif_fallback,
                         alteracoes=[],
                         alertas_acessibilidade=alertas_slide,
+                        alertas_por_nivel=alertas_slide_por_nivel,
                         fontes=[],
                     )
                 )
@@ -700,6 +825,7 @@ def analisar_deck(
             alts_blindadas = blindar_alteracoes(
                 item_ia.alteracoes, urls_grounding, urls_plano, texto_plano=plano_ensino
             )
+            alts_blindadas = _anexar_referencias_wcag_deterministicas(alts_blindadas, alertas_slide)
             fontes_blindadas = blindar_fontes(
                 item_ia.fontes, urls_grounding, urls_plano, texto_plano=plano_ensino
             )
@@ -736,6 +862,7 @@ def analisar_deck(
                 topicos=item_ia.topicos_sugeridos or list(original.topicos),
                 notas=item_ia.notas_sugeridas or original.notas,
                 imagens=imagens_sugeridas,
+                termos_estrangeiros=[t.strip() for t in item_ia.termos_estrangeiros if t and t.strip()],
             )
 
             # Item 2.5: verifica transbordo na proposta sugerida
@@ -743,9 +870,9 @@ def analisar_deck(
                 sugerido.titulo, sugerido.topicos, tem_imagem=bool(sugerido.imagens)
             )
             if lay.transborda:
-                alertas_slide.append(
-                    AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)
-                )
+                al_lay = AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)
+                alertas_slide.append(al_lay)
+                alertas_slide_por_nivel[perfil.nivel].append(al_lay)
 
             status_final = _status_valido(item_ia.status_analise, bool(alertas_slide), alts_blindadas)
 
@@ -760,6 +887,7 @@ def analisar_deck(
                     justificativa=item_ia.justificativa or "Análise concluída.",
                     alteracoes=alts_blindadas,
                     alertas_acessibilidade=alertas_slide,
+                    alertas_por_nivel=alertas_slide_por_nivel,
                     fontes=fontes_blindadas,
                 )
             )
@@ -780,6 +908,8 @@ def analisar_deck(
         resumo_geral=resumo_geral,
         lacunas_plano=[],
         score_acessibilidade_antes=score_antes,
+        nivel_wcag_alvo=perfil.nivel,
+        nivel_atingido=nivel_atingido,
         slides=slides_analisados,
     )
 
@@ -915,6 +1045,7 @@ def analisar_materiais(
     usar_grounding: bool = True,
     escopo_analise: str = "plano_inteiro",
     on_progress: Callable[[str, int, int], None] | None = None,
+    nivel_wcag: str = "AA",
 ) -> AnaliseResponse:
     """Pipeline completo da Pessoa 1: analisa 1+ decks e audita cobertura contra o Plano de Ensino."""
     sid = sessao_id or str(uuid.uuid4())[:8]
@@ -937,6 +1068,7 @@ def analisar_materiais(
             deck_id=deck_id,
             usar_grounding=usar_grounding,
             on_progress=_cb,
+            nivel_wcag=nivel_wcag,
         )
         decks_analisados.append(deck_res)
         acumulado += len(slides)
@@ -1100,6 +1232,7 @@ class _SlideGeradoIA(BaseModel):
     topicos: list[str] = Field(default_factory=list)
     notas: str = ""
     referencias: list[Fonte] = Field(default_factory=list)
+    termos_estrangeiros: list[str] = Field(default_factory=list)
 
 
 class _DeckNovoIASaida(BaseModel):
@@ -1116,9 +1249,11 @@ def gerar_apresentacao_do_plano(
     sessao_id: str | None = None,
     usar_grounding: bool = True,
     on_progress: Callable[[str, int, int], None] | None = None,
+    nivel_wcag: str = "AA",
 ) -> AnaliseResponse:
     """Itens 4, 5 e 6: Gera um deck novo aprofundado (8–12 slides) com RAs/IDs, conceitos,
     exemplos práticos, atividade, bibliografia real do plano e notas detalhadas do apresentador."""
+    perfil = obter_perfil(nivel_wcag)
     sid = sessao_id or str(uuid.uuid4())[:8]
     if on_progress:
         on_progress("Lendo Plano de Ensino e extraindo bibliografia", 1, 10)
@@ -1126,10 +1261,14 @@ def gerar_apresentacao_do_plano(
     urls_plano = extrair_urls_texto(plano_ensino)
     biblio_txt = "\n".join(f"- {b}" for b in biblio) if biblio else "(extrair do plano acima)"
 
+    regras_wcag_bloco = _bloco_regras_wcag_prompt(perfil.nivel)
+
     prompt = f"""Você é um professor universitário e curador acadêmico sênior da PUCPR criando uma apresentação didática NOVA, aprofundada e pronta para uma aula universitária completa.
 
 MATÉRIA: {nome_materia or "Disciplina universitária PUCPR"}
 AULA / TEMA SOLICITADO: {tema_aula}
+
+{regras_wcag_bloco}
 
 PLANO DE ENSINO VIGENTE:
 {plano_ensino[:12000]}
@@ -1142,7 +1281,7 @@ ESTRUTURA OBRIGATÓRIA (crie entre 8 e 12 slides bem distribuídos, sem lotar um
 - Slide 2: Objetivos de Aprendizagem citando literalmente os RAs / IDs e competências correspondentes do Plano de Ensino.
 - Slides 3 a 8 (ou 9): Desenvolvimento aprofundado dos conceitos da ementa para esta aula:
   * Cada slide deve abordar UM subconceito claro com explicação substancial e/ou exemplo prático real do domínio.
-  * Máximo de 4 tópicos objetivos por slide (até 65 palavras no slide, sem marcadores "•" ou "-" digitados no início do texto) para caber em fonte 22–24pt sem transbordar.
+  * Máximo de {min(4, perfil.max_topicos)} tópicos objetivos por slide (até {min(65, perfil.max_palavras)} palavras no slide, sem marcadores "•" ou "-" digitados no início do texto) para caber em fonte 22–24pt sem transbordar.
   * Distribua o conteúdo em mais slides em vez de condensar tudo em um só.
 - Penúltimo slide: Atividade prática estruturada para a turma (objetivo, passos, tempo sugerido e critério de entrega).
 - Último slide: Referências bibliográficas da aula usando exclusivamente obras reais presentes na Bibliografia do Plano de Ensino.
@@ -1161,7 +1300,8 @@ Responda EXCLUSIVAMENTE em JSON válido:
       "titulo": "...",
       "topicos": ["Tópico 1 completo e objetivo", "Tópico 2..."],
       "notas": "Explicação detalhada para o professor falar em sala, citando a bibliografia do plano.",
-      "referencias": [{{"titulo": "...", "url": null, "tipo": "plano_ensino", "trecho_evidencia": "..."}}]
+      "referencias": [{{"titulo": "...", "url": null, "tipo": "plano_ensino", "trecho_evidencia": "..."}}],
+      "termos_estrangeiros": ["termo em inglês se houver"]
     }}
   ]
 }}"""
@@ -1223,7 +1363,13 @@ Responda EXCLUSIVAMENTE em JSON válido:
                     eh_novo=True,
                     status_analise="acessibilidade" if alertas else "ok",
                     original=None,
-                    sugerido=SlideConteudo(titulo=tit_parte, topicos=topicos_parte, notas=notas_limpas, imagens=[]),
+                    sugerido=SlideConteudo(
+                        titulo=tit_parte,
+                        topicos=topicos_parte,
+                        notas=notas_limpas,
+                        imagens=[],
+                        termos_estrangeiros=[t.strip() for t in sg.termos_estrangeiros if t and t.strip()],
+                    ),
                     justificativa=justif,
                     alteracoes=[],
                     alertas_acessibilidade=alertas,
@@ -1239,6 +1385,8 @@ Responda EXCLUSIVAMENTE em JSON válido:
         resumo_geral=dados.resumo_geral or f"Apresentação criada com {len(slides_out)} slides para '{titulo_deck_limpo}'.",
         lacunas_plano=[],
         score_acessibilidade_antes=100,
+        nivel_wcag_alvo=perfil.nivel,
+        nivel_atingido=None,
         slides=slides_out,
     )
 
@@ -1255,9 +1403,11 @@ class _SlideDivididoIA(BaseModel):
     titulo_1: str
     topicos_1: list[str]
     notas_1: str = ""
+    termos_estrangeiros_1: list[str] = Field(default_factory=list)
     titulo_2: str
     topicos_2: list[str]
     notas_2: str = ""
+    termos_estrangeiros_2: list[str] = Field(default_factory=list)
 
 
 def _dividir_slide_deterministico(titulo: str, topicos: list[str], notas: str) -> tuple[SlideConteudo, SlideConteudo]:
@@ -1283,12 +1433,15 @@ def _dividir_slide_deterministico(titulo: str, topicos: list[str], notas: str) -
     )
 
 
-def dividir_slide_em_dois(req: DividirSlideRequest) -> DividirSlideResponse:
+def dividir_slide_em_dois(req: DividirSlideRequest, *, nivel_wcag: str = "AA") -> DividirSlideResponse:
     """Divide um slide muito denso em 2 slides equilibrados via Gemini (com fallback determinístico)."""
+    perfil = obter_perfil(nivel_wcag or req.nivel_wcag)
+    regras_wcag_bloco = _bloco_regras_wcag_prompt(perfil.nivel)
     topicos_limpos = [t.strip() for t in req.topicos if t and t.strip()]
     prompt = (
         "Você é um designer instrucional da PUCPR. Divida o conteúdo abaixo em EXATAMENTE 2 slides "
-        "equilibrados e legíveis para projeção em sala de aula (máximo 4 tópicos curtos por slide).\n"
+        f"equilibrados e legíveis para projeção em sala de aula (máximo {min(4, perfil.max_topicos)} tópicos curtos e até {perfil.max_palavras} palavras por slide).\n"
+        f"{regras_wcag_bloco}\n"
         "REGRAS OBRIGATÓRIAS:\n"
         "- NÃO invente dados, estatísticas, autores, datas ou URLs.\n"
         "- Apenas reorganize e torne mais concisos os tópicos já fornecidos.\n"
@@ -1316,11 +1469,13 @@ def dividir_slide_em_dois(req: DividirSlideRequest) -> DividirSlideResponse:
                     titulo=dados.titulo_1.strip() or f"{req.titulo} (1/2)",
                     topicos=[t.strip() for t in dados.topicos_1 if t.strip()],
                     notas=dados.notas_1.strip(),
+                    termos_estrangeiros=[t.strip() for t in dados.termos_estrangeiros_1 if t and t.strip()],
                 ),
                 parte_2=SlideConteudo(
                     titulo=dados.titulo_2.strip() or f"{req.titulo} (2/2)",
                     topicos=[t.strip() for t in dados.topicos_2 if t.strip()],
                     notas=dados.notas_2.strip(),
+                    termos_estrangeiros=[t.strip() for t in dados.termos_estrangeiros_2 if t and t.strip()],
                 ),
                 usou_ia=True,
             )

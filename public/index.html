@@ -346,6 +346,38 @@
                   class="w-full rounded-lg border border-zinc-300 px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-puc-vinho/25 focus:border-puc-vinho">
               </div>
             </div>
+
+            <!-- Seletor de Nível de Acessibilidade WCAG 2.2 (Passo 4) -->
+            <div class="pt-4 border-t border-zinc-200 space-y-2.5">
+              <span id="lbl-nivel-wcag-step1" class="block text-sm font-semibold text-puc-tinta">Nível de acessibilidade (WCAG 2.2)</span>
+              <div id="radiogroup-nivel-step1" role="radiogroup" aria-labelledby="lbl-nivel-wcag-step1" class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-sm">
+                <label class="nivel-wcag-card min-h-[44px] cursor-pointer rounded-xl border-2 p-3 flex flex-col justify-between gap-1 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-nivel-card="A">
+                  <input type="radio" name="nivel_wcag_step1" value="A" class="sr-only peer">
+                  <span class="font-bold text-puc-tinta flex items-center gap-1.5">
+                    <span>Nível A</span>
+                  </span>
+                  <span class="text-xs text-puc-apoio leading-snug">Mínimo. Não exige contraste.</span>
+                </label>
+                <label class="nivel-wcag-card min-h-[44px] cursor-pointer rounded-xl border-2 p-3 flex flex-col justify-between gap-1 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-nivel-card="AA">
+                  <input type="radio" name="nivel_wcag_step1" value="AA" class="sr-only peer" checked>
+                  <span class="font-bold text-puc-tinta flex items-center justify-between gap-1">
+                    <span>Nível AA</span>
+                    <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-puc-suave text-puc-vinho">Recomendado</span>
+                  </span>
+                  <span class="text-xs text-puc-apoio leading-snug">Padrão exigido pela ABNT NBR 17225 e pela LBI.</span>
+                </label>
+                <label class="nivel-wcag-card min-h-[44px] cursor-pointer rounded-xl border-2 p-3 flex flex-col justify-between gap-1 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-nivel-card="AAA">
+                  <input type="radio" name="nivel_wcag_step1" value="AAA" class="sr-only peer">
+                  <span class="font-bold text-puc-tinta flex items-center gap-1.5">
+                    <span>Nível AAA</span>
+                  </span>
+                  <span class="text-xs text-puc-apoio leading-snug">Reforçado: mais contraste, espaçamento e linguagem simples. Pode exigir dividir slides.</span>
+                </label>
+              </div>
+              <p class="text-xs text-puc-apoio">
+                Tamanhos de fonte são recomendação do Lúmen para projeção; a WCAG não fixa tamanho.
+              </p>
+            </div>
           </div>
 
           <div class="pt-5 border-t border-zinc-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
@@ -373,6 +405,7 @@
           <div class="flex flex-wrap items-center gap-3">
             <h2 class="font-editorial text-2xl sm:text-3xl font-bold text-puc-tinta truncate" id="deck-titulo">Deck em revisão</h2>
             <span id="score-acessibilidade-badge" class="text-sm font-medium text-puc-apoio"></span>
+            <span id="badge-nivel-wcag" role="status" aria-live="polite" class="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full border border-zinc-300 bg-white text-puc-tinta"></span>
           </div>
           <div id="deck-resumo" class="text-sm text-puc-apoio prose-limit"></div>
         </div>
@@ -394,6 +427,12 @@
             <i data-lucide="arrow-right"></i>
           </button>
         </div>
+      </div>
+
+      <!-- Aviso quando o nível selecionado diverge do nível usado na análise da IA -->
+      <div id="aviso-nivel-divergente" role="status" aria-live="polite" class="hidden rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 flex items-start gap-2.5">
+        <i data-lucide="info" class="mt-0.5 text-amber-700 shrink-0"></i>
+        <span id="aviso-nivel-divergente-texto"></span>
       </div>
 
       <!-- Matriz de Cobertura Compacta (texto simples + barra de progresso + linhas expansíveis) -->
@@ -750,6 +789,37 @@
             </label>
           </div>
 
+          <!-- Nível de acessibilidade na Etapa 3 (Passo 4) -->
+          <div class="pt-6 border-t border-zinc-200 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 id="lbl-nivel-wcag-step3" class="font-editorial text-xl font-bold text-puc-tinta">Nível de acessibilidade para exportação</h3>
+              <span class="text-xs text-puc-apoio">WCAG 2.2 · ABNT NBR 17225</span>
+            </div>
+            <div id="radiogroup-nivel-step3" role="radiogroup" aria-labelledby="lbl-nivel-wcag-step3" class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+              <label class="nivel-wcag-card-export min-h-[44px] cursor-pointer rounded-xl border-2 p-3 flex flex-col justify-between gap-1 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-nivel-card="A">
+                <input type="radio" name="nivel_wcag_step3" value="A" class="sr-only peer">
+                <span class="font-bold text-puc-tinta">Nível A</span>
+                <span class="text-xs text-puc-apoio leading-snug">Mínimo. Não exige contraste.</span>
+              </label>
+              <label class="nivel-wcag-card-export min-h-[44px] cursor-pointer rounded-xl border-2 p-3 flex flex-col justify-between gap-1 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-nivel-card="AA">
+                <input type="radio" name="nivel_wcag_step3" value="AA" class="sr-only peer" checked>
+                <span class="font-bold text-puc-tinta flex items-center justify-between gap-1">
+                  <span>Nível AA</span>
+                  <span class="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-puc-suave text-puc-vinho">Recomendado</span>
+                </span>
+                <span class="text-xs text-puc-apoio leading-snug">Padrão exigido pela ABNT NBR 17225 e pela LBI.</span>
+              </label>
+              <label class="nivel-wcag-card-export min-h-[44px] cursor-pointer rounded-xl border-2 p-3 flex flex-col justify-between gap-1 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-nivel-card="AAA">
+                <input type="radio" name="nivel_wcag_step3" value="AAA" class="sr-only peer">
+                <span class="font-bold text-puc-tinta">Nível AAA</span>
+                <span class="text-xs text-puc-apoio leading-snug">Reforçado: mais contraste, espaçamento e linguagem simples. Pode exigir dividir slides.</span>
+              </label>
+            </div>
+            <p class="text-xs text-puc-apoio">
+              Tamanhos de fonte são recomendação do Lúmen para projeção; a WCAG não fixa tamanho.
+            </p>
+          </div>
+
           <!-- Visual do PPTX -->
           <div class="pt-6 border-t border-zinc-200 space-y-4">
             <h3 class="font-editorial text-xl font-bold text-puc-tinta">Visual da apresentação</h3>
@@ -767,6 +837,7 @@
                   <span class="text-xs font-semibold text-amber-200">Institucional</span>
                 </div>
                 <div class="font-semibold text-sm text-puc-tinta">Acadêmico PUCPR</div>
+                <div class="tema-contraste-info text-xs text-puc-apoio space-y-1" data-tema-contraste="academico_pucpr"></div>
               </label>
 
               <label class="tema-card cursor-pointer rounded-xl border-2 p-4 space-y-2.5 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-tema="moderno_claro">
@@ -776,15 +847,17 @@
                   <span class="text-xs font-semibold text-sky-700">Claro</span>
                 </div>
                 <div class="font-semibold text-sm text-puc-tinta">Moderno Claro</div>
+                <div class="tema-contraste-info text-xs text-puc-apoio space-y-1" data-tema-contraste="moderno_claro"></div>
               </label>
 
               <label class="tema-card cursor-pointer rounded-xl border-2 p-4 space-y-2.5 transition has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-puc-vinho has-[:focus-visible]:ring-offset-2" data-tema="alto_contraste">
                 <input type="radio" name="tema" value="alto_contraste" class="sr-only peer">
                 <div class="h-11 rounded-lg bg-black flex items-center justify-between px-3">
-                  <span class="text-yellow-300 font-bold text-xs">WCAG AAA</span>
+                  <span class="text-yellow-300 font-bold text-xs">Contraste AAA</span>
                   <span class="text-xs font-semibold text-white">Escuro</span>
                 </div>
                 <div class="font-semibold text-sm text-puc-tinta">Alto Contraste</div>
+                <div class="tema-contraste-info text-xs text-puc-apoio space-y-1" data-tema-contraste="alto_contraste"></div>
               </label>
             </div>
           </div>
@@ -1118,6 +1191,6 @@
     <span>Status</span>
   </button>
 
-  <script src="./app.js?v=13"></script>
+  <script src="./app.js?v=14"></script>
 </body>
 </html>

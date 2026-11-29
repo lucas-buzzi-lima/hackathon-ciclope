@@ -43,6 +43,7 @@ def test_2_1_historico_metricas_e_job_progresso_real(tmp_path: Path, monkeypatch
         usar_grounding=True,
         escopo_analise="aula_unica",
         on_progress=None,
+        nivel_wcag="AA",
     ):
         if on_progress:
             on_progress("Analisando slide 1 de 1", 1, 1)

@@ -13,6 +13,7 @@ import time
 import unicodedata
 import uuid
 import zipfile
+from dataclasses import asdict
 from pathlib import Path
 
 import pymupdf
@@ -23,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pptx import Presentation
 from pydantic import BaseModel
 
-from app import analisador, db, extrator, ia, ilustrador, link_checker
+from app import acessibilidade, analisador, db, extrator, ia, ilustrador, link_checker, niveis_wcag
 from app.gerador_pptx import (
     atualizar_pptx_preservando_design_bytes,
     gerar_pptx_bytes,
@@ -47,7 +48,7 @@ from app.schemas import (
     VerificarLinksRequest,
     VerificarLinksResponse,
 )
-from app.temas import TEMA_PADRAO, listar_temas
+from app.temas import TEMA_PADRAO, TEMAS, listar_temas
 from app.verificador_layout import verificar_transbordo_slide
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -141,6 +142,7 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
 
 
 def _relatorio_request_para_dados(req: RelatorioRequest) -> dict:
+    # TODO(integração Dev A): repassar nivel_wcag
     slides_rel: list[dict] = []
     alertas_lista: list[str] = [
         f"Score de acessibilidade antes da atualização: {req.score_acessibilidade_antes}/100"
@@ -263,14 +265,23 @@ def status_sistema():
     return {"ok": conta_ok, "conta": conta_info, "modulos": modulos}
 
 
+def _validar_nivel_wcag(nivel_wcag: str) -> str:
+    try:
+        return niveis_wcag.obter_perfil(nivel_wcag).nivel
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @app.post("/api/analisar", response_model=AnaliseResponse)
 async def analisar(
     decks: list[UploadFile] = File(...),
     plano_arquivo: UploadFile | None = File(default=None),
     plano_texto: str | None = Form(default=None),
     escopo_analise: str = Form(default="aula_unica"),
+    nivel_wcag: str = Form(default="AA"),
 ):
     """Recebe Plano de Ensino (opcional) + 1 ou mais decks (PPTX/PDF) e executa curadoria completa."""
+    nivel_validado = _validar_nivel_wcag(nivel_wcag)
     if not decks:
         raise HTTPException(400, "Envie pelo menos 1 arquivo PPTX ou PDF.")
 
@@ -316,6 +327,7 @@ async def analisar(
             plano_ensino=plano_str,
             sessao_id=sessao_id,
             escopo_analise=escopo_analise,
+            nivel_wcag=nivel_validado,
         )
         _preencher_urls_imagens(resp)
         return resp
@@ -324,6 +336,64 @@ async def analisar(
 
 
 # --------------------------------------------------------------------------- temas & exportação (Fatia 3)
+
+
+# Cores replicadas de app/gerador_pptx.py (_cor_card L56-59 e rodapé L644) para leitura sem editar arquivos do Dev A.
+_COR_CARD_PADRAO: tuple[int, int, int] = (255, 255, 255)
+_COR_CARD_ALTO_CONTRASTE: tuple[int, int, int] = (18, 22, 32)
+_COR_RODAPE_PADRAO: tuple[int, int, int] = (110, 110, 120)
+
+
+@app.get("/api/niveis-wcag")
+def obter_niveis_wcag():
+    """Retorna perfis WCAG 2.2 (A/AA/AAA), catálogo de critérios e contrastes dos temas."""
+    perfis_out = {k: asdict(v) for k, v in niveis_wcag.PERFIS.items()}
+    criterios_out = [asdict(c) for c in niveis_wcag.CRITERIOS_WCAG.values()]
+    temas_out: dict[str, dict] = {}
+
+    for tema_id, tema in TEMAS.items():
+        cor_card = _COR_CARD_ALTO_CONTRASTE if tema.id == "alto_contraste" else _COR_CARD_PADRAO
+        cor_rodape = tema.cor_texto if tema.id == "alto_contraste" else _COR_RODAPE_PADRAO
+        definicoes = {
+            "texto_card": (tema.cor_texto, cor_card, False),
+            "titulo_fundo": (tema.cor_titulo, tema.cor_fundo, True),
+            "destaque_card": (tema.cor_destaque, cor_card, False),
+            "rodape_fundo": (cor_rodape, tema.cor_fundo, False),
+        }
+        pares: dict[str, dict] = {}
+        for nome_par, (fg, bg, eh_grande) in definicoes.items():
+            razao = round(acessibilidade.razao_contraste(fg, bg), 2)
+            passa = {}
+            for nv in niveis_wcag.NIVEIS:
+                perfil = niveis_wcag.PERFIS[nv]
+                minimo = perfil.contraste_grande if eh_grande else perfil.contraste_normal
+                passa[nv] = True if minimo is None else razao >= minimo
+            pares[nome_par] = {
+                "razao": razao,
+                "texto_grande": eh_grande,
+                "passa": passa,
+            }
+
+        pior_contraste = min(p["razao"] for p in pares.values())
+        passa_por_nivel = {
+            nv: all(p["passa"][nv] for p in pares.values()) for nv in niveis_wcag.NIVEIS
+        }
+        temas_out[tema_id] = {
+            "id": tema.id,
+            "nome": tema.nome,
+            "descricao": tema.descricao,
+            "pior_contraste": pior_contraste,
+            "passa_por_nivel": passa_por_nivel,
+            "pares": pares,
+        }
+
+    return {
+        "niveis": list(niveis_wcag.NIVEIS),
+        "nivel_padrao": niveis_wcag.NIVEL_PADRAO,
+        "perfis": perfis_out,
+        "criterios": criterios_out,
+        "temas": temas_out,
+    }
 
 
 @app.get("/api/temas")
@@ -346,6 +416,7 @@ def _gerar_bytes_deck(
     incluir_slide_referencias: bool,
 ) -> bytes:
     """Gera os bytes de um PPTX respeitando preservar_design ou tema acessível."""
+    # TODO(integração Dev A): repassar nivel_wcag
     slides_dicts = [_slide_exportacao_para_pptx_dict(s) for s in slides]
     titulo_capa = Path(nome_arquivo).stem.replace("_", " ")
     sessao_dir = SAIDA_DIR / "sessoes" / sessao_id
@@ -380,6 +451,7 @@ def _gerar_bytes_deck(
 @app.post("/api/apresentar/preview")
 def gerar_preview_apresentar(req: ExportarRequest):
     """Gera o PPTX em memória e retorna as dimensões reais do slide + PNGs de cada slide para o Modo Apresentar."""
+    # TODO(integração Dev A): repassar nivel_wcag
     import base64
     from io import BytesIO as _BytesIO
 
@@ -447,6 +519,7 @@ def exportar_pptx_contrato(req: ExportarRequest):
 @app.post("/api/exportar/multiplos")
 def exportar_multiplos_decks(req: ExportarMultiplosRequest):
     """Exporta múltiplos decks como 1 PPTX consolidado (com divisores) ou em .zip separado."""
+    # TODO(integração Dev A): repassar nivel_wcag
     if not req.decks:
         raise HTTPException(400, "Nenhum deck informado para exportação.")
 
@@ -673,7 +746,7 @@ def dividir_slide(req: DividirSlideRequest):
             ),
             usou_ia=False,
         )
-    return analisador.dividir_slide_em_dois(req)
+    return analisador.dividir_slide_em_dois(req, nivel_wcag=req.nivel_wcag)
 
 
 class DividirLoteItemIn(BaseModel):
@@ -1089,8 +1162,10 @@ async def gerar_apresentacao_nova(
     plano_texto: str | None = Form(default=None),
     plano_arquivo: UploadFile | None = File(default=None),
     nome_materia: str = Form(default=""),
+    nivel_wcag: str = Form(default="AA"),
 ):
     """Item 5: Gera um deck novo completo a partir de uma aula/tema do Plano de Ensino."""
+    nivel_validado = _validar_nivel_wcag(nivel_wcag)
     if not tema_aula.strip():
         raise HTTPException(400, "Informe a aula ou tema do Plano de Ensino.")
     plano_str = ""
@@ -1113,6 +1188,7 @@ async def gerar_apresentacao_nova(
             tema_aula=tema_aula.strip(),
             plano_ensino=plano_str,
             nome_materia=nome_materia.strip(),
+            nivel_wcag=nivel_validado,
         )
     except Exception as exc:
         raise HTTPException(500, f"Falha ao gerar apresentação: {exc}") from exc
@@ -1124,8 +1200,10 @@ async def iniciar_geracao_apresentacao_job(
     plano_texto: str | None = Form(default=None),
     plano_arquivo: UploadFile | None = File(default=None),
     nome_materia: str = Form(default=""),
+    nivel_wcag: str = Form(default="AA"),
 ):
     """Item 4: Inicia geração de apresentação nova em background reaproveitando /api/analisar/status/{job_id}."""
+    nivel_validado = _validar_nivel_wcag(nivel_wcag)
     if not tema_aula.strip():
         raise HTTPException(400, "Informe a aula ou tema do Plano de Ensino.")
 
@@ -1181,6 +1259,7 @@ async def iniciar_geracao_apresentacao_job(
                 nome_materia=nome_materia.strip(),
                 sessao_id=sessao_id,
                 on_progress=_on_progress,
+                nivel_wcag=nivel_validado,
             )
 
             with _JOBS_LOCK:
@@ -1204,8 +1283,10 @@ async def iniciar_analise_job(
     plano_arquivo: UploadFile | None = File(default=None),
     plano_texto: str | None = Form(default=None),
     escopo_analise: str = Form(default="aula_unica"),
+    nivel_wcag: str = Form(default="AA"),
 ):
     """Inicia análise em background com progresso real por etapa/slide e ETA recalculado ao vivo."""
+    nivel_validado = _validar_nivel_wcag(nivel_wcag)
     if not decks:
         raise HTTPException(400, "Envie pelo menos 1 arquivo PPTX ou PDF.")
 
@@ -1319,6 +1400,7 @@ async def iniciar_analise_job(
                 sessao_id=sessao_id,
                 escopo_analise=escopo_analise,
                 on_progress=_on_progress,
+                nivel_wcag=nivel_validado,
             )
 
             _preencher_urls_imagens(resp)
