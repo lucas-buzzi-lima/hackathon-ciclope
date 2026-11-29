@@ -109,7 +109,7 @@ def test_extrair_pptx_completo(tmp_path: Path):
     assert any("Injection" in t for t in s1.topicos)
     assert s1.notas == "Nota do professor sobre OWASP."
     assert s1.menor_fonte_pt == 11.0
-    assert ((0xA8, 0xA8, 0xA8), (255, 255, 255)) in s1.pares_cores
+    assert any(p[:2] == ((0xA8, 0xA8, 0xA8), (255, 255, 255)) for p in s1.pares_cores)
     assert len(s1.imagens) == 1
     assert s1.imagens[0].alt == ""
     assert s1.imagens[0].caminho is not None and Path(s1.imagens[0].caminho).exists()
@@ -234,7 +234,12 @@ def test_blindagem_anti_alucinacao_bloqueia_url_inventada():
         Fonte(titulo="Link do Plano", url="https://www.pucpr.br/plano-exemplo", tipo="plano_ensino"),
     ]
 
-    blindadas = analisador.blindar_fontes(fontes_mistas, urls_grounding, urls_plano)
+    blindadas = analisador.blindar_fontes(
+        fontes_mistas,
+        urls_grounding,
+        urls_plano,
+        texto_plano="Link do Plano — https://www.pucpr.br/plano-exemplo",
+    )
     assert blindadas[0].tipo == "web_verificada"
     assert blindadas[0].url == "https://owasp.org/www-project-top-ten"
 
@@ -244,7 +249,7 @@ def test_blindagem_anti_alucinacao_bloqueia_url_inventada():
     assert "não confirmada" in blindadas[1].titulo
 
     assert blindadas[2].tipo == "plano_ensino"
-    assert blindadas[2].url == "https://www.pucpr.br/plano-exemplo"
+    assert blindadas[2].url == "https://pucpr.br/plano-exemplo"
 
     # Alteração com apenas URL inventada deve ser marcada como verificada=False
     alt_falsa = AlteracaoSugerida(
@@ -277,7 +282,7 @@ def test_extrair_fontes_grounding_metadata():
         ]
     )
     mapa = analisador.extrair_fontes_grounding(resp_fake)
-    assert mapa == {"https://www.gov.br/anpd/pt-br": "ANPD Oficial"}
+    assert mapa == {"https://gov.br/anpd/pt-br": "ANPD Oficial"}
 
 
 def test_analisar_materiais_pipeline_completo_mockado(monkeypatch):

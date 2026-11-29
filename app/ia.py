@@ -123,12 +123,14 @@ def cliente(location: str | None = None) -> genai.Client:
 
 
 def config[C: BaseModel](tipo: type[C] = types.GenerateContentConfig, **campos: Any) -> C:
-    """Monta qualquer config do SDK já com a etiqueta do participante.
+    """Monta qualquer config do SDK já com a etiqueta do participante e timeout HTTP padrão.
 
     Ex.: config(temperature=0.2)
          config(response_mime_type="application/json")
     """
     labels = {**campos.pop("labels", {}), **rotulos()}  # a etiqueta do participante não pode ser sobrescrita
+    if tipo is types.GenerateContentConfig and "http_options" not in campos:
+        campos["http_options"] = types.HttpOptions(timeout=90_000)
     return tipo(labels=labels, **campos)
 
 

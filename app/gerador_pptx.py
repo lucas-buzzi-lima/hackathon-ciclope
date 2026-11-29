@@ -11,7 +11,7 @@ import pymupdf
 from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
 from pptx.dml.color import RGBColor
-from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE
+from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE, PP_PLACEHOLDER
 from pptx.enum.text import MSO_AUTO_SIZE
 from pptx.util import Inches, Pt
 
@@ -155,29 +155,87 @@ def _adicionar_capa(
             p_sub.font.color.rgb = _rgb(tema.cor_texto)
 
 
+def _formatar_lista_slides_ref(nums: list[int]) -> str:
+    unicos = sorted(set(nums))
+    if not unicos:
+        return ""
+    if len(unicos) == 1:
+        return f"slide {unicos[0]}"
+    if len(unicos) == 2:
+        return f"slides {unicos[0]} e {unicos[1]}"
+    return "slides " + ", ".join(str(n) for n in unicos[:-1]) + f" e {unicos[-1]}"
+
+
 def _formatar_notas(slide_dados: dict) -> str:
     linhas: list[str] = []
     notas = (slide_dados.get("notas") or "").strip()
     if notas:
         linhas.append(notas)
 
-    motivo = (slide_dados.get("motivo") or "").strip()
-    if motivo:
-        linhas.append(f"Motivo da atualização: {motivo}")
+    alteracoes = slide_dados.get("alteracoes") or []
+    a_conferir: list[str] = []
+    if alteracoes:
+        for idx_a, alt in enumerate(alteracoes, start=1):
+            if not isinstance(alt, dict):
+                continue
+            cat = str(alt.get("categoria") or "atualização").strip()
+            motivo_a = str(alt.get("motivo") or "").strip()
+            cab = f"Alteração {idx_a} ({cat})"
+            if motivo_a:
+                linhas.append(f"{cab}: {motivo_a}")
+            else:
+                linhas.append(f"{cab}:")
+            refs_a = alt.get("referencias") or []
+            for ref in refs_a:
+                if not isinstance(ref, dict):
+                    linhas.append(f"  - {str(ref).strip()}")
+                    continue
+                titulo = (ref.get("titulo") or ref.get("fonte") or "Fonte").strip()
+                url = (ref.get("url") or "").strip()
+                tipo = str(ref.get("tipo") or "").strip()
+                item_txt = f"{titulo} — {url}" if url else titulo
+                if tipo == "verificacao_manual":
+                    a_conferir.append(f"{item_txt} ({cab})")
+                else:
+                    linhas.append(f"  - {item_txt}")
+            if not alt.get("verificada", True) and not any(
+                isinstance(r, dict) and r.get("tipo") == "verificacao_manual" for r in refs_a
+            ):
+                a_conferir.append(f"{cab}: {motivo_a or 'confirmar atualização manualmente'}")
+    else:
+        motivo = (slide_dados.get("motivo") or "").strip()
+        if motivo:
+            linhas.append(f"Motivo da atualização: {motivo}")
 
-    if slide_dados.get("verificacao_manual"):
-        linhas.append("Atenção: este conteúdo requer verificação manual pelo professor.")
-
-    referencias = slide_dados.get("referencias") or slide_dados.get("fontes") or []
-    if referencias:
-        linhas.append("Referências:")
+        referencias = slide_dados.get("referencias") or slide_dados.get("fontes") or []
+        comprovadas: list[str] = []
         for ref in referencias:
             if isinstance(ref, dict):
                 titulo = (ref.get("titulo") or ref.get("fonte") or "Fonte").strip()
                 url = (ref.get("url") or "").strip()
-                linhas.append(f"- {titulo}: {url}" if url else f"- {titulo}")
+                tipo = str(ref.get("tipo") or "").strip()
+                item_txt = f"{titulo}: {url}" if url else titulo
+                if tipo == "verificacao_manual":
+                    a_conferir.append(item_txt)
+                else:
+                    comprovadas.append(item_txt)
             else:
-                linhas.append(f"- {str(ref).strip()}")
+                comprovadas.append(str(ref).strip())
+
+        if comprovadas:
+            linhas.append("Referências:")
+            for item in comprovadas:
+                linhas.append(f"- {item}")
+
+    if a_conferir:
+        linhas.append("A conferir pelo professor:")
+        vistos_ac: set[str] = set()
+        for item in a_conferir:
+            if item not in vistos_ac:
+                vistos_ac.add(item)
+                linhas.append(f"- {item}")
+    elif slide_dados.get("verificacao_manual"):
+        linhas.append("A conferir pelo professor: confirmar dado/fonte manualmente.")
 
     return "\n".join(linhas)
 
@@ -589,23 +647,55 @@ def _adicionar_slide_conteudo(
     return criados
 
 
-def _coletar_referencias_unicas(slides_ativos: list[dict]) -> list[str]:
-    vistos: set[str] = set()
-    lista: list[str] = []
-    for s in slides_ativos:
-        refs = s.get("referencias") or s.get("fontes") or []
-        for r in refs:
+def _coletar_referencias_unicas(
+    slides_ativos: list[dict],
+    numeros_slides: list[int] | None = None,
+) -> list[str]:
+    """Coleta todas as referências comprovadas (web_verificada e plano_ensino), sem limite de 8,
+    indicando em quais slides finais cada obra foi utilizada. Exclui verificacao_manual."""
+    ordem: list[str] = []
+    mapa: dict[str, dict] = {}
+    for idx_s, s in enumerate(slides_ativos):
+        num_slide = numeros_slides[idx_s] if numeros_slides and idx_s < len(numeros_slides) else (idx_s + 1)
+        refs_coletadas: list = []
+        for alt in s.get("alteracoes") or []:
+            if isinstance(alt, dict):
+                refs_coletadas.extend(alt.get("referencias") or [])
+        if not refs_coletadas:
+            refs_coletadas.extend(s.get("referencias") or s.get("fontes") or [])
+
+        for r in refs_coletadas:
             if isinstance(r, dict):
+                tipo = str(r.get("tipo") or "").strip()
+                if tipo == "verificacao_manual":
+                    continue
+                if tipo and tipo not in {"web_verificada", "plano_ensino"}:
+                    continue
                 titulo = (r.get("titulo") or r.get("fonte") or "").strip()
                 url = (r.get("url") or "").strip()
-                texto = f"{titulo} ({url})" if url else titulo
+                if not titulo:
+                    continue
+                chave = f"{titulo.lower()}|{url.lower()}"
+                base = f"{titulo} — {url}" if url else titulo
             else:
                 texto = str(r).strip()
-            chave = texto.lower()
-            if texto and chave not in vistos:
-                vistos.add(chave)
-                lista.append(texto)
-    return lista[:8]
+                if not texto:
+                    continue
+                chave = texto.lower()
+                base = texto
+
+            if chave not in mapa:
+                ordem.append(chave)
+                mapa[chave] = {"base": base, "slides": []}
+            if num_slide not in mapa[chave]["slides"]:
+                mapa[chave]["slides"].append(num_slide)
+
+    saida: list[str] = []
+    for chave in ordem:
+        info = mapa[chave]
+        rotulo_slides = _formatar_lista_slides_ref(info["slides"])
+        saida.append(f"{info['base']} ({rotulo_slides})" if rotulo_slides else info["base"])
+    return saida
 
 
 def gerar_pptx_bytes(
@@ -636,19 +726,25 @@ def gerar_pptx_bytes(
     )
 
     slides_ativos = _deduplicar_slides_exportacao(slides)
-    refs_unicas = _coletar_referencias_unicas(slides_ativos) if incluir_slide_referencias else []
-    total_conteudo = len(slides_ativos) + (1 if refs_unicas else 0)
+    total_conteudo = len(slides_ativos) + (1 if incluir_slide_referencias else 0)
     rodape_ctx = " · ".join(
         p for p in [nome_materia.strip(), f"Prof. {nome_professor.strip()}" if nome_professor.strip() else ""] if p
     )
 
     num_corrente = 1
+    numeros_slides_finais: list[int] = []
     for slide_dados in slides_ativos:
+        numeros_slides_finais.append(num_corrente)
         criados = _adicionar_slide_conteudo(
             prs, num_corrente, total_conteudo, slide_dados, tema, rodape_contexto=rodape_ctx
         )
         num_corrente += criados
 
+    refs_unicas = (
+        _coletar_referencias_unicas(slides_ativos, numeros_slides_finais)
+        if incluir_slide_referencias
+        else []
+    )
     if refs_unicas:
         _adicionar_slide_conteudo(
             prs,
@@ -691,6 +787,71 @@ def _bbox_shape_in(shape) -> tuple[float, float, float, float]:
     return (left, top, left + width, top + height)
 
 
+_PLACEHOLDERS_IGNORADOS_CORPO = {
+    PP_PLACEHOLDER.FOOTER,
+    PP_PLACEHOLDER.DATE,
+    PP_PLACEHOLDER.SLIDE_NUMBER,
+    PP_PLACEHOLDER.HEADER,
+}
+
+
+def _eh_placeholder_ignorado_corpo(shape) -> bool:
+    try:
+        if getattr(shape, "is_placeholder", False) and shape.placeholder_format is not None:
+            return shape.placeholder_format.type in _PLACEHOLDERS_IGNORADOS_CORPO
+    except Exception:
+        pass
+    return False
+
+
+def _preencher_corpo_ou_criar_textbox(
+    slide,
+    topicos: list[str],
+    *,
+    slide_w: float,
+    slide_h: float,
+    tamanho_pt: int = 20,
+    tem_imagem: bool = False,
+) -> None:
+    """Preenche o placeholder de corpo do slide; se o layout não tiver um (ex.: Title Only),
+    cria uma caixa de texto abaixo do título para nunca descartar tópicos em silêncio."""
+    if not topicos:
+        return
+    title_shape = slide.shapes.title
+    alvo = None
+    maior_area = -1.0
+    for ph in slide.placeholders:
+        if ph == title_shape or not ph.has_text_frame or _eh_placeholder_ignorado_corpo(ph):
+            continue
+        area = float(ph.width) * float(ph.height)
+        if area > maior_area:
+            maior_area = area
+            alvo = ph
+
+    if alvo is not None:
+        if tem_imagem and (alvo.left + alvo.width) > Inches(7.45):
+            alvo.width = Inches(max(3.5, 7.35 - (alvo.left / 914400.0)))
+        tf = alvo.text_frame
+    else:
+        top_in = 1.65
+        if title_shape is not None:
+            try:
+                top_in = max(1.4, (title_shape.top + title_shape.height) / 914400.0 + 0.25)
+            except Exception:
+                pass
+        larg_in = max(3.5, (7.0 if tem_imagem else slide_w - 1.5))
+        alt_in = max(1.8, slide_h - top_in - 0.65)
+        tb = slide.shapes.add_textbox(Inches(0.75), Inches(top_in), Inches(larg_in), Inches(alt_in))
+        tf = tb.text_frame
+
+    tf.clear()
+    tf.word_wrap = True
+    for i, t in enumerate(topicos):
+        p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
+        p.text = t
+        p.font.size = Pt(max(FONTE_MINIMA_ABSOLUTA, tamanho_pt))
+
+
 def _inserir_slide_continuacao_mesmo_layout(
     prs: Presentation,
     slide_ref,
@@ -705,15 +866,9 @@ def _inserir_slide_continuacao_mesmo_layout(
     novo = prs.slides.add_slide(layout)
     if novo.shapes.title and novo.shapes.title.has_text_frame:
         novo.shapes.title.text = formatar_titulo_parte(titulo, 2, 2)
-    for sh in novo.placeholders:
-        if sh != novo.shapes.title and sh.has_text_frame:
-            tf = sh.text_frame
-            tf.clear()
-            for i, t in enumerate(topicos):
-                p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-                p.text = t
-                p.font.size = Pt(max(FONTE_MINIMA_ABSOLUTA, tamanho_pt))
-            break
+    _preencher_corpo_ou_criar_textbox(
+        novo, topicos, slide_w=slide_w, slide_h=slide_h, tamanho_pt=tamanho_pt
+    )
     _clamp_formas_ao_slide(novo, slide_w, slide_h)
     _aplicar_notas(novo, notas)
 
@@ -723,27 +878,53 @@ def atualizar_pptx_preservando_design_bytes(
     slides: list[dict],
     avisos_out: list[str] | None = None,
 ) -> bytes:
-    """Regra rígida (Item 4): altera apenas caixas de texto existentes, mantém slides sem pendência
-    intactos, nunca cria caixas sobre imagens e gera slide de continuação se não couber."""
+    """Altera apenas caixas de texto existentes, mantém slides originais intactos, mapeia por ID
+    (`^s(\\d+)$`), insere slides novos na posição da lista e preserva a ordem escolhida pelo professor."""
     prs = Presentation(str(caminho_original))
+    orig_slides = list(prs.slides)
+    orig_sld_ids = list(prs.slides._sldIdLst)
+    total_originais = len(orig_slides)
+    layout_conteudo = prs.slide_layouts[1] if len(prs.slide_layouts) > 1 else prs.slide_layouts[0]
 
-    indices_para_remover: list[int] = []
-    continuacoes_para_adicionar: list[tuple[int, object, str, list[str], str, int]] = []
-    novos_slides: list[dict] = []
+    ordem_final_sld_ids: list[object] = []
+    originais_usados: set[int] = set()
+
+    def _criar_slide_novo_no_deck(ns: dict) -> object:
+        slide_w, slide_h = _dimensoes_slide_in(prs)
+        slide_novo = prs.slides.add_slide(layout_conteudo)
+        if slide_novo.shapes.title:
+            slide_novo.shapes.title.text = str(ns.get("titulo") or "Novo Slide")
+        topicos_ns = [t.strip() for t in (ns.get("topicos") or []) if t and t.strip()]
+        ns_img_path = ns.get("imagem_path")
+        ns_img_bytes = ns.get("imagem_bytes")
+        ns_tem_img = bool(ns_img_bytes or (ns_img_path and Path(str(ns_img_path)).is_file()))
+        tam_ns = max(FONTE_MINIMA_ABSOLUTA, int(ns.get("tamanho_corpo_pt") or 20))
+        _preencher_corpo_ou_criar_textbox(
+            slide_novo, topicos_ns, slide_w=slide_w, slide_h=slide_h, tamanho_pt=tam_ns, tem_imagem=ns_tem_img
+        )
+        if ns_tem_img:
+            origem = ns_img_bytes if ns_img_bytes else Path(str(ns_img_path))
+            alt_text = str(ns.get("alt_text") or f"Ilustração do slide: {ns.get('titulo') or 'Novo Slide'}")
+            _adicionar_imagem_com_alt_text(
+                slide_novo, origem, alt_text, left=Inches(7.75), top=Inches(1.85), width=Inches(4.75), max_height=Inches(4.65)
+            )
+        _clamp_formas_ao_slide(slide_novo, slide_w, slide_h)
+        _aplicar_notas(slide_novo, _formatar_notas(ns))
+        return prs.slides._sldIdLst[-1]
 
     for pos, slide_dados in enumerate(slides):
-        sid = str(slide_dados.get("id") or "")
-        eh_novo = sid.startswith("s-novo") or sid.startswith("s5-novo") or bool(slide_dados.get("novo_slide"))
         decisao = slide_dados.get("decisao", "aprovado")
-
-        if eh_novo or pos >= len(prs.slides):
-            if decisao != "descartado":
-                novos_slides.append(slide_dados)
-            continue
-
         if decisao == "descartado":
-            indices_para_remover.append(pos)
             continue
+
+        idx_orig = _indice_pagina_pdf_do_slide(slide_dados, total_originais, pos)
+        if idx_orig is None or idx_orig in originais_usados:
+            ordem_final_sld_ids.append(_criar_slide_novo_no_deck(slide_dados))
+            continue
+
+        originais_usados.add(idx_orig)
+        slide_ppt = orig_slides[idx_orig]
+        ordem_final_sld_ids.append(orig_sld_ids[idx_orig])
 
         imagem_path = slide_dados.get("imagem_path")
         imagem_bytes = slide_dados.get("imagem_bytes")
@@ -756,10 +937,9 @@ def atualizar_pptx_preservando_design_bytes(
         if decisao == "original" and not tem_img_nova:
             continue
 
-        slide_ppt = prs.slides[pos]
         if decisao == "original" and tem_img_nova:
             origem = imagem_bytes if imagem_bytes else Path(str(imagem_path))
-            alt_text = str(slide_dados.get("alt_text") or f"Imagem do slide {pos + 1}")
+            alt_text = str(slide_dados.get("alt_text") or f"Imagem do slide {idx_orig + 1}")
             _adicionar_imagem_com_alt_text(
                 slide_ppt, origem, alt_text, left=Inches(7.75), top=Inches(1.85), width=Inches(4.75), max_height=Inches(4.65)
             )
@@ -784,17 +964,22 @@ def atualizar_pptx_preservando_design_bytes(
             else:
                 p0.text = titulo
 
-        # Procura APENAS caixas de texto existentes (sem criar caixas novas!) que não sobreponham imagens
+        # 2.2: Ignora FOOTER/DATE/SLIDE_NUMBER e escolhe a caixa de texto livre de MAIOR área
         caixa_corpo = None
+        maior_area_corpo = -1.0
         for shape in slide_ppt.shapes:
-            if shape == title_shape or not shape.has_text_frame:
+            if shape == title_shape or not shape.has_text_frame or _eh_placeholder_ignorado_corpo(shape):
                 continue
             bbox_sh = _bbox_shape_in(shape)
             if any(_caixas_sobrepoem(bbox_sh, img_bb) for img_bb in bboxes_imagens):
                 continue
-            caixa_corpo = shape
-            break
+            area_sh = max(0.0, bbox_sh[2] - bbox_sh[0]) * max(0.0, bbox_sh[3] - bbox_sh[1])
+            if area_sh > maior_area_corpo:
+                maior_area_corpo = area_sh
+                caixa_corpo = shape
 
+        sobram: list[str] = []
+        tam_usar = tam_corpo_desejado
         if caixa_corpo is not None and topicos:
             if tem_img_nova:
                 left_corpo_in = caixa_corpo.left / 914400.0
@@ -812,7 +997,6 @@ def atualizar_pptx_preservando_design_bytes(
             # Calcula o que cabe na caixa existente sem cortar nem forçar abaixo de 18pt
             cabem, sobram = dividir_topicos_para_caixa(topicos, largura_in, altura_in, tam_usar)
             if sobram and tam_usar > FONTE_MINIMA_ABSOLUTA:
-                # Tenta reduzir até 18pt antes de dividir
                 for cand in range(tam_usar - 1, FONTE_MINIMA_ABSOLUTA - 1, -1):
                     c_try, s_try = dividir_topicos_para_caixa(topicos, largura_in, altura_in, cand)
                     if not s_try:
@@ -829,60 +1013,40 @@ def atualizar_pptx_preservando_design_bytes(
                     p.font.name = estilo_ref.name
 
             if sobram:
-                continuacoes_para_adicionar.append(
-                    (pos, slide_ppt, titulo or f"Slide {pos + 1}", sobram, _formatar_notas(slide_dados), tam_usar)
+                _inserir_slide_continuacao_mesmo_layout(
+                    prs, slide_ppt, titulo or f"Slide {idx_orig + 1}", sobram, _formatar_notas(slide_dados), tam_usar
                 )
+                ordem_final_sld_ids.append(prs.slides._sldIdLst[-1])
                 if avisos_out is not None:
                     avisos_out.append(
-                        f"Slide {pos + 1}: conteúdo excedeu a caixa original; criado slide de continuação no mesmo layout."
+                        f"Slide {idx_orig + 1}: conteúdo excedeu a caixa original; criado slide de continuação no mesmo layout."
                     )
         elif topicos and avisos_out is not None:
             avisos_out.append(
-                f"Slide {pos + 1}: nenhuma caixa de texto livre sem sobreposição de imagem encontrada; layout original preservado."
+                f"Slide {idx_orig + 1}: nenhuma caixa de texto livre sem sobreposição de imagem encontrada; layout original preservado."
             )
 
         if tem_img_nova:
             origem = imagem_bytes if imagem_bytes else Path(str(imagem_path))
-            alt_text = str(slide_dados.get("alt_text") or f"Ilustração do slide: {titulo or pos + 1}")
+            alt_text = str(slide_dados.get("alt_text") or f"Ilustração do slide: {titulo or idx_orig + 1}")
             _adicionar_imagem_com_alt_text(
                 slide_ppt, origem, alt_text, left=Inches(7.75), top=Inches(1.85), width=Inches(4.75), max_height=Inches(4.65)
             )
 
         _aplicar_notas(slide_ppt, _formatar_notas(slide_dados))
 
-    for idx in sorted(indices_para_remover, reverse=True):
-        _remover_slide_por_indice(prs, idx)
+    # Remove slides originais descartados ou ausentes da lista final
+    sld_id_lst = prs.slides._sldIdLst
+    for idx_o, sld_id in enumerate(orig_sld_ids):
+        if idx_o not in originais_usados:
+            prs.part.drop_rel(sld_id.rId)
+            sld_id_lst.remove(sld_id)
 
-    # Adiciona slides de continuação gerados no mesmo layout do deck
-    for _, slide_ref, tit_cont, top_cont, notas_cont, tam_cont in continuacoes_para_adicionar:
-        _inserir_slide_continuacao_mesmo_layout(prs, slide_ref, tit_cont, top_cont, notas_cont, tam_cont)
-
-    layout_conteudo = prs.slide_layouts[1] if len(prs.slide_layouts) > 1 else prs.slide_layouts[0]
-    for ns in novos_slides:
-        slide_novo = prs.slides.add_slide(layout_conteudo)
-        if slide_novo.shapes.title:
-            slide_novo.shapes.title.text = str(ns.get("titulo") or "Novo Slide")
-        topicos = [t.strip() for t in (ns.get("topicos") or []) if t and t.strip()]
-        ns_img_path = ns.get("imagem_path")
-        ns_img_bytes = ns.get("imagem_bytes")
-        ns_tem_img = bool(ns_img_bytes or (ns_img_path and Path(str(ns_img_path)).is_file()))
-        for ph in slide_novo.placeholders:
-            if ph != slide_novo.shapes.title and ph.has_text_frame:
-                if ns_tem_img and (ph.left + ph.width) > Inches(7.45):
-                    ph.width = Inches(max(3.5, 7.35 - (ph.left / 914400.0)))
-                tf = ph.text_frame
-                tf.clear()
-                for i, t in enumerate(topicos):
-                    p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
-                    p.text = t
-                break
-        if ns_tem_img:
-            origem = ns_img_bytes if ns_img_bytes else Path(str(ns_img_path))
-            alt_text = str(ns.get("alt_text") or f"Ilustração do slide: {ns.get('titulo') or 'Novo Slide'}")
-            _adicionar_imagem_com_alt_text(
-                slide_novo, origem, alt_text, left=Inches(7.75), top=Inches(1.85), width=Inches(4.75), max_height=Inches(4.65)
-            )
-        _aplicar_notas(slide_novo, _formatar_notas(ns))
+    # Reordena _sldIdLst na ordem exata da lista do professor (incluindo novos e continuações)
+    for sld_id in ordem_final_sld_ids:
+        if sld_id in sld_id_lst:
+            sld_id_lst.remove(sld_id)
+        sld_id_lst.append(sld_id)
 
     buffer = BytesIO()
     prs.save(buffer)
@@ -1376,9 +1540,8 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
     return buffer.getvalue()
 
 
-def renderizar_pptx_slide_png(pptx_bytes: bytes, slide_idx: int, *, largura_px: int = 1280) -> bytes:
-    """Renderiza um slide de um arquivo PPTX em PNG respeitando exatamente slide_width x slide_height."""
-    prs = Presentation(BytesIO(pptx_bytes))
+def renderizar_slide_prs_png(prs: Presentation, slide_idx: int, *, largura_px: int = 1280) -> bytes:
+    """Renderiza um slide de uma Presentation já aberta em PNG respeitando slide_width x slide_height."""
     slide = prs.slides[slide_idx]
     slide_w_in, slide_h_in = _dimensoes_slide_in(prs)
     px_per_in = largura_px / slide_w_in
@@ -1488,21 +1651,7 @@ def renderizar_pptx_slide_png(pptx_bytes: bytes, slide_idx: int, *, largura_px: 
     return out.getvalue()
 
 
-def salvar_pptx(
-    caminho_saida: str | Path,
-    slides: list[dict],
-    tema_id: str = TEMA_PADRAO,
-    titulo_apresentacao: str = "Apresentação Atualizada",
-    subtitulo_apresentacao: str = "",
-) -> Path:
-    """Gera e salva o arquivo PPTX no caminho informado."""
-    destino = Path(caminho_saida)
-    destino.parent.mkdir(parents=True, exist_ok=True)
-    conteudo = gerar_pptx_bytes(
-        slides=slides,
-        tema_id=tema_id,
-        titulo_apresentacao=titulo_apresentacao,
-        subtitulo_apresentacao=subtitulo_apresentacao,
-    )
-    destino.write_bytes(conteudo)
-    return destino
+def renderizar_pptx_slide_png(pptx_bytes: bytes, slide_idx: int, *, largura_px: int = 1280) -> bytes:
+    """Renderiza um slide de um arquivo PPTX em PNG respeitando exatamente slide_width x slide_height."""
+    prs = Presentation(BytesIO(pptx_bytes))
+    return renderizar_slide_prs_png(prs, slide_idx, largura_px=largura_px)

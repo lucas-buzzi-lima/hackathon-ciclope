@@ -28,7 +28,7 @@ from app.gerador_pptx import (
     atualizar_pptx_preservando_design_bytes,
     gerar_pptx_bytes,
     gerar_pptx_pdf_preservando_fundo_bytes,
-    renderizar_pptx_slide_png,
+    renderizar_slide_prs_png,
 )
 from app.relatorio import gerar_relatorio_html, gerar_relatorio_markdown
 from app.schemas import (
@@ -37,7 +37,6 @@ from app.schemas import (
     DividirSlideResponse,
     ExportarMultiplosRequest,
     ExportarRequest,
-    IlustrarRequest,
     IlustrarResponse,
     RelatorioRequest,
     SlideExportacao,
@@ -128,6 +127,7 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
         "notas": slide.notas,
         "motivo": " | ".join(motivos),
         "verificacao_manual": verificacao_manual,
+        "alteracoes": [a.model_dump() for a in slide.alteracoes],
         "referencias": referencias,
         "imagem_path": str(imagem_local) if imagem_local else None,
         "imagem_adicionada": imagem_adicionada,
@@ -139,7 +139,12 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
 
 def _relatorio_request_para_dados(req: RelatorioRequest) -> dict:
     slides_rel: list[dict] = []
-    for s in req.slides:
+    alertas_lista: list[str] = [
+        f"Score de acessibilidade antes da atualização: {req.score_acessibilidade_antes}/100"
+    ]
+    for idx_s, s in enumerate(req.slides, start=1):
+        for al in s.alertas_acessibilidade:
+            alertas_lista.append(f"Slide {idx_s}: {al.mensagem}")
         de_partes = [a.o_que_muda for a in s.alteracoes if a.o_que_muda]
         para_partes = [a.para_o_que_muda for a in s.alteracoes if a.para_o_que_muda]
         motivos = [a.motivo for a in s.alteracoes if a.motivo]
@@ -158,18 +163,17 @@ def _relatorio_request_para_dados(req: RelatorioRequest) -> dict:
                 "para": " | ".join(para_partes) if para_partes else " · ".join(s.topicos),
                 "motivo": " | ".join(motivos) if motivos else (s.notas or "-"),
                 "verificacao_manual": verif_manual,
+                "alteracoes": [a.model_dump() for a in s.alteracoes],
                 "referencias": refs,
             }
         )
 
     return {
         "titulo": f"Relatório de Curadoria — {req.nome_arquivo}",
-        "tema": "academico_pucpr",
+        "tema": req.tema or "academico_pucpr",
         "matriz_cobertura": req.cobertura_plano.model_dump() if req.cobertura_plano else {},
         "slides": slides_rel,
-        "alertas_acessibilidade": [
-            f"Score de acessibilidade antes da atualização: {req.score_acessibilidade_antes}/100"
-        ],
+        "alertas_acessibilidade": alertas_lista,
         "solicitacoes_aquisicao": [s.model_dump() for s in req.solicitacoes_aquisicao],
     }
 
@@ -203,6 +207,34 @@ def obter_exemplo():
     return json.loads(EXEMPLO_JSON.read_text(encoding="utf-8"))
 
 
+def _preencher_urls_imagens(resp: AnaliseResponse) -> None:
+    """Preenche URL pública (`/saida/...`) das imagens extraídas em todos os decks/slides."""
+    saida_root = SAIDA_DIR.resolve()
+    for deck in resp.decks:
+        for slide in deck.slides:
+            for lst in (
+                slide.original.imagens if slide.original else [],
+                slide.sugerido.imagens,
+            ):
+                for img in lst:
+                    if img.caminho:
+                        rel = Path(img.caminho).resolve().relative_to(saida_root)
+                        img.url = "/saida/" + rel.as_posix()
+
+
+def _contar_slides_upload(raw: bytes, ext: str) -> int:
+    """Conta rapidamente slides/páginas de um upload PPTX ou PDF para estimativa de progresso."""
+    try:
+        if ext == ".pptx":
+            return len(Presentation(io.BytesIO(raw)).slides)
+        if ext == ".pdf":
+            with pymupdf.open(stream=raw, filetype="pdf") as doc:
+                return min(len(doc), 40)
+    except Exception:
+        pass
+    return 5
+
+
 # --------------------------------------------------------------------------- análise (Fatia 1)
 
 
@@ -222,7 +254,6 @@ def status_sistema():
         {"nome": "Extrator PPTX / PDF / Plano", "status": "ativo", "detalhe": "python-pptx · PyMuPDF · python-docx"},
         {"nome": "Auditoria WCAG AA", "status": "ativo", "detalhe": "Fonte, contraste, densidade e alt-text"},
         {"nome": "Curadoria & Anti-Alucinação", "status": "ativo" if conta_ok else "pendente", "detalhe": ia.MODELOS["texto"]},
-        {"nome": "Ilustração sob Demanda", "status": "ativo" if conta_ok else "pendente", "detalhe": ia.MODELOS["imagem"]},
         {"nome": "Gerador PPTX & Relatório", "status": "ativo", "detalhe": "3 temas modernos + preservação de design"},
         {"nome": "Biblioteca PUCPR", "status": "ativo", "detalhe": "Conferência Pergamum + Ficha de Aquisição"},
     ]
@@ -283,17 +314,7 @@ async def analisar(
             sessao_id=sessao_id,
             escopo_analise=escopo_analise,
         )
-        # Preenche URL pública das imagens extraídas para exibição e exportação
-        for deck in resp.decks:
-            for slide in deck.slides:
-                for lst in (
-                    slide.original.imagens if slide.original else [],
-                    slide.sugerido.imagens,
-                ):
-                    for img in lst:
-                        if img.caminho:
-                            rel = Path(img.caminho).resolve().relative_to(SAIDA_DIR.resolve())
-                            img.url = "/saida/" + rel.as_posix()
+        _preencher_urls_imagens(resp)
         return resp
     except Exception as exc:
         raise HTTPException(500, f"Falha durante a análise: {exc}") from exc
@@ -380,7 +401,7 @@ def gerar_preview_apresentar(req: ExportarRequest):
     h_in = round(prs.slide_height / 914400.0, 3)
     slides_b64: list[str] = []
     for i in range(len(prs.slides)):
-        png = renderizar_pptx_slide_png(conteudo, i, largura_px=1280)
+        png = renderizar_slide_prs_png(prs, i, largura_px=1280)
         slides_b64.append("data:image/png;base64," + base64.b64encode(png).decode("ascii"))
     return {
         "slide_width_in": w_in,
@@ -572,16 +593,7 @@ def exportar_relatorio(req: ExportarRelatorioRequest):
     raise HTTPException(400, "Formato inválido. Use 'html' ou 'md'.")
 
 
-# --------------------------------------------------------------------------- ilustrações sob demanda (Fatia 4)
-
-
-@app.post("/api/ilustrar", response_model=IlustrarResponse)
-def ilustrar_slide(req: IlustrarRequest):
-    """Gera uma ilustração didática sob demanda para 1 slide usando Nano Banana 2 (app/ia.py)."""
-    try:
-        return ilustrador.gerar_ilustracao_slide(req)
-    except Exception as exc:
-        raise HTTPException(500, f"Falha ao gerar ilustração: {exc}") from exc
+# --------------------------------------------------------------------------- upload de imagens próprias (Fatia 4)
 
 
 @app.post("/api/upload-imagem", response_model=IlustrarResponse)
@@ -633,13 +645,15 @@ def dividir_slide(req: DividirSlideRequest):
     from app.schemas import SlideConteudo
     from app.verificador_layout import (
         ALTURA_CORPO_IN,
+        LARGURA_CORPO_COM_IMG_IN,
         LARGURA_CORPO_SEM_IMG_IN,
         dividir_topicos_equilibrado,
         formatar_titulo_parte,
     )
 
     itens = [t.strip() for t in req.topicos if t and t.strip()]
-    blocos, _ = dividir_topicos_equilibrado(itens, LARGURA_CORPO_SEM_IMG_IN, ALTURA_CORPO_IN, 24)
+    largura_alvo = LARGURA_CORPO_COM_IMG_IN if req.tem_imagem else LARGURA_CORPO_SEM_IMG_IN
+    blocos, _ = dividir_topicos_equilibrado(itens, largura_alvo, ALTURA_CORPO_IN, 24)
     if len(blocos) >= 2:
         p1_itens = blocos[0]
         p2_itens = [it for b in blocos[1:] for it in b]
@@ -713,6 +727,23 @@ def verificar_links_antigos(req: VerificarLinksRequest):
 # --------------------------------------------------------------------------- autenticação, turmas e revisões (SQLite)
 
 
+DEMO_EMAIL = "prof.demo@pucpr.edu.br"
+
+
+def _validar_nome_email(nome: str, email: str) -> tuple[str, str]:
+    nome_limpo = (nome or "").strip()
+    email_limpo = (email or "").strip().lower()
+    if len(nome_limpo) < 2 or not re.fullmatch(r"[^@\s]+@[^@\s]+", email_limpo):
+        raise HTTPException(400, "Informe nome válido (mín. 2 caracteres) e e-mail válido.")
+    return nome_limpo, email_limpo
+
+
+def _validar_senha(senha: str) -> str:
+    if len((senha or "").strip()) < 4:
+        raise HTTPException(400, "A senha deve ter pelo menos 4 caracteres.")
+    return senha
+
+
 class AuthRegisterIn(BaseModel):
     nome: str
     email: str
@@ -724,17 +755,22 @@ class AuthLoginIn(BaseModel):
     senha: str
 
 
+class AuthPerfilIn(BaseModel):
+    nome: str
+    email: str
+
+
+class AuthSenhaIn(BaseModel):
+    senha_atual: str
+    nova_senha: str
+
+
 @app.post("/api/auth/registrar")
 def registrar_professor(req: AuthRegisterIn):
-    email_limpo = (req.email or "").strip()
-    if (
-        len(req.nome.strip()) < 2
-        or not re.fullmatch(r"[^@\s]+@[^@\s]+", email_limpo)
-        or len((req.senha or "").strip()) < 4
-    ):
-        raise HTTPException(400, "Informe nome válido, e-mail válido e senha com pelo menos 4 caracteres.")
+    nome_limpo, email_limpo = _validar_nome_email(req.nome, req.email)
+    _validar_senha(req.senha)
     try:
-        prof = db.criar_professor(req.nome, req.email, req.senha)
+        prof = db.criar_professor(nome_limpo, email_limpo, req.senha)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     token = db.criar_token_sessao(prof["id"])
@@ -752,10 +788,12 @@ def login_professor(req: AuthLoginIn):
 
 @app.post("/api/auth/demo")
 def login_demo():
-    prof = db.autenticar_professor("prof.demo@pucpr.edu.br", "pucpr2026")
+    prof = db.autenticar_professor(DEMO_EMAIL, "pucpr2026")
     if not prof:
         db.inicializar_db()
-        prof = db.autenticar_professor("prof.demo@pucpr.edu.br", "pucpr2026")
+        prof = db.autenticar_professor(DEMO_EMAIL, "pucpr2026")
+    if not prof:
+        raise HTTPException(503, "Conta de demonstração indisponível no momento.")
     token = db.criar_token_sessao(prof["id"])
     return {"token": token, "professor": prof}
 
@@ -770,6 +808,34 @@ def logout_professor(authorization: str | None = Header(default=None)):
 @app.get("/api/auth/me")
 def me_professor(prof: dict = Depends(_obter_professor_atual)):
     return {"professor": prof}
+
+
+@app.put("/api/auth/perfil")
+def atualizar_perfil_professor(req: AuthPerfilIn, prof: dict = Depends(_obter_professor_atual)):
+    nome_limpo, email_limpo = _validar_nome_email(req.nome, req.email)
+    if prof["email"].strip().lower() == DEMO_EMAIL and email_limpo != DEMO_EMAIL:
+        raise HTTPException(403, "A conta de demonstração não permite alterar o e-mail.")
+    try:
+        atualizado = db.atualizar_professor(prof["id"], nome_limpo, email_limpo)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"professor": atualizado}
+
+
+@app.put("/api/auth/senha")
+def alterar_senha_professor(req: AuthSenhaIn, prof: dict = Depends(_obter_professor_atual)):
+    if prof["email"].strip().lower() == DEMO_EMAIL:
+        raise HTTPException(403, "A conta de demonstração não permite alterar a senha.")
+    _validar_senha(req.nova_senha)
+    if not db.atualizar_senha_professor(prof["id"], req.senha_atual, req.nova_senha):
+        raise HTTPException(400, "Senha atual incorreta.")
+    return {"ok": True}
+
+
+@app.post("/api/auth/sair-todas")
+def sair_todas_sessoes_professor(prof: dict = Depends(_obter_professor_atual)):
+    encerradas = db.remover_todas_sessoes_professor(prof["id"])
+    return {"ok": True, "sessoes_encerradas": encerradas}
 
 
 class TurmaCreateIn(BaseModel):
@@ -921,16 +987,9 @@ async def estimar_analise(
         ext = Path(upload.filename or "").suffix.lower()
         dados = await upload.read()
         tamanho_total_kb += len(dados) / 1024.0
-        try:
-            if ext == ".pptx":
-                prs = Presentation(io.BytesIO(dados))
-                total_slides += len(prs.slides)
-            elif ext == ".pdf":
-                tem_pdf = True
-                with pymupdf.open(stream=dados, filetype="pdf") as doc:
-                    total_slides += min(len(doc), 40)
-        except Exception:
-            total_slides += 5
+        if ext == ".pdf":
+            tem_pdf = True
+        total_slides += _contar_slides_upload(dados, ext)
 
     total_slides = max(1, total_slides)
     tipo_principal = "pdf" if tem_pdf else "pptx"
@@ -1087,6 +1146,10 @@ async def iniciar_geracao_apresentacao_job(
                 if plano_path
                 else extrator.extrair_plano_ensino(texto_colado=plano_texto or "")
             )
+            if not plano_str.strip():
+                raise ValueError(
+                    "Não consegui ler o texto do Plano de Ensino (PDF escaneado?). Cole o texto ou envie em DOCX."
+                )
 
             def _on_progress(etapa: str, feitos: int, total: int) -> None:
                 with _JOBS_LOCK:
@@ -1128,39 +1191,55 @@ async def iniciar_analise_job(
     if not decks:
         raise HTTPException(400, "Envie pelo menos 1 arquivo PPTX ou PDF.")
 
+    # 2.3: Validação prévia (mesma de /api/analisar) antes de criar o job
+    plano_raw: bytes | None = None
+    plano_nome: str | None = None
+    if plano_arquivo and plano_arquivo.filename:
+        plano_nome = Path(plano_arquivo.filename).name
+        ext_plano = Path(plano_nome).suffix.lower()
+        if ext_plano not in {".pdf", ".docx", ".txt", ".md"}:
+            raise HTTPException(
+                400, f"Formato de Plano de Ensino não suportado: '{ext_plano}'. Envie .pdf, .docx ou .txt."
+            )
+        plano_raw = await plano_arquivo.read()
+        if not plano_raw:
+            raise HTTPException(400, f"Arquivo de Plano de Ensino '{plano_nome}' está vazio.")
+
+    decks_lidos: list[tuple[str, str, str, bytes]] = []
+    for idx, upload in enumerate(decks, start=1):
+        deck_id = f"deck-{idx}"
+        nome = Path(upload.filename or f"deck_{idx}.pptx").name
+        ext = Path(nome).suffix.lower()
+        if ext not in {".pptx", ".pdf"}:
+            raise HTTPException(400, f"Formato não suportado para '{nome}'. Envie .pptx ou .pdf.")
+        raw = await upload.read()
+        if not raw:
+            raise HTTPException(400, f"Arquivo '{nome}' está vazio.")
+        decks_lidos.append((deck_id, nome, ext, raw))
+
     job_id = uuid.uuid4().hex[:10]
     sessao_id = str(uuid.uuid4())[:8]
     sessao_dir = SAIDA_DIR / "sessoes" / sessao_id
     sessao_dir.mkdir(parents=True, exist_ok=True)
 
     plano_path: Path | None = None
-    if plano_arquivo and plano_arquivo.filename:
-        plano_path = sessao_dir / f"plano_{Path(plano_arquivo.filename).name}"
-        plano_path.write_bytes(await plano_arquivo.read())
+    if plano_raw is not None and plano_nome:
+        plano_path = sessao_dir / f"plano_{plano_nome}"
+        plano_path.write_bytes(plano_raw)
 
     arquivos_salvos: list[tuple[str, str, Path, str]] = []
     tamanho_total_kb = 0.0
     total_slides_est = 0
     tem_pdf = False
 
-    for idx, upload in enumerate(decks, start=1):
-        deck_id = f"deck-{idx}"
-        nome = Path(upload.filename or f"deck_{idx}.pptx").name
-        ext = Path(nome).suffix.lower() or ".pptx"
-        raw = await upload.read()
+    for deck_id, nome, ext, raw in decks_lidos:
         tamanho_total_kb += len(raw) / 1024.0
         destino = sessao_dir / f"original_{deck_id}{ext}"
         destino.write_bytes(raw)
         arquivos_salvos.append((deck_id, nome, destino, ext))
-        try:
-            if ext == ".pptx":
-                total_slides_est += len(Presentation(io.BytesIO(raw)).slides)
-            elif ext == ".pdf":
-                tem_pdf = True
-                with pymupdf.open(stream=raw, filetype="pdf") as doc:
-                    total_slides_est += min(len(doc), 40)
-        except Exception:
-            total_slides_est += 5
+        if ext == ".pdf":
+            tem_pdf = True
+        total_slides_est += _contar_slides_upload(raw, ext)
 
     total_slides_est = max(1, total_slides_est)
     tipo_principal = "pdf" if tem_pdf else "pptx"
@@ -1191,6 +1270,10 @@ async def iniciar_analise_job(
             plano_str = None
             if plano_path or (plano_texto and plano_texto.strip()):
                 plano_str = extrator.extrair_plano_ensino(caminho=plano_path, texto_colado=plano_texto)
+                if not plano_str.strip():
+                    raise ValueError(
+                        "Não consegui ler o texto do Plano de Ensino (PDF escaneado?). Cole o texto ou envie em DOCX."
+                    )
 
             decks_entrada: list[tuple[str, str, list[extrator.SlideExtraido]]] = []
             for deck_id, nome, destino, ext in arquivos_salvos:
@@ -1220,13 +1303,7 @@ async def iniciar_analise_job(
                 on_progress=_on_progress,
             )
 
-            for deck in resp.decks:
-                for slide in deck.slides:
-                    for lst in (slide.original.imagens if slide.original else [], slide.sugerido.imagens):
-                        for img in lst:
-                            if img.caminho:
-                                rel = Path(img.caminho).resolve().relative_to(SAIDA_DIR.resolve())
-                                img.url = "/saida/" + rel.as_posix()
+            _preencher_urls_imagens(resp)
 
             duracao = max(1.0, time.time() - _JOBS_ANALISE[job_id]["inicio"])
             db.registrar_metrica_execucao(tipo_principal, tamanho_total_kb, total_real, tem_plano, duracao)

@@ -9,18 +9,18 @@ Professores da PUCPR reutilizam apresentações (PPTX e PDF) de semestres anteri
    - Permite escolher o escopo (**Apenas esta aula** ou **Disciplina inteira**), gera a **Matriz de Cobertura** (*coberto*, *parcial*, *ausente*) e propõe novos slides para lacunas.
    - Também permite **criar uma apresentação nova do zero** a partir de uma aula/tema do Plano de Ensino.
 2. **Sugestões auditáveis e anti-alucinação (De → Para + Motivo + Referências REAIS):**
-   - Cada alteração informa explicitamente *o que muda*, *para o que muda*, *o motivo* e *referências REAIS* priorizando a bibliografia do Plano de Ensino e validadas por **Google Search Grounding (Vertex AI) + filtro whitelist em Python**.
-   - A IA **nunca inventa dados ou URLs** — sem fonte verificável, sinaliza `verificacao_manual`.
+   - Cada alteração informa explicitamente *o que muda*, *para o que muda*, *o motivo* e *referências REAIS* exibidas por alteração (e consolidadas por slide com links *"Usada em"* e índice recolhível na exportação), priorizando a bibliografia do Plano de Ensino e validadas por **Google Search Grounding (Vertex AI) + filtro whitelist em Python**.
+   - A IA **nunca inventa dados ou URLs** — sem fonte verificável, sinaliza `verificacao_manual` em grupo separado *"A conferir pelo professor"*.
    - Inclui conferência assistida na **Biblioteca PUCPR (Pergamum)**, geração de **Ficha de Solicitação de Aquisição** e **verificador de links antigos** (`link_checker.py`).
 3. **Revisão assistida, acessibilidade WCAG e controle de layout:**
-   - Painel lado a lado (*Original × Proposta editável*) com pré-visualização ao vivo em 16:9, controle de tamanho de fonte (com recomendação automática e alerta < 18pt), detector de transbordo (`verificador_layout.py`), botão **Dividir em 2 slides** para slides densos, filtros na barra lateral, reordenação drag-and-drop, adição de slide manual e atalhos de teclado (`←`/`→`, `A`, `M`, `D`).
-   - Ilustrações didáticas sob demanda via **Nano Banana 2** (`gemini-3.1-flash-image`) ou upload de imagem própria do professor.
-   - **Conta de Professor + Turmas (SQLite local):** salva Planos de Ensino e revisões com auto-save por matéria/turma (com conta `Prof. Demo` em 1 clique).
+   - Painel lado a lado (*Original × Proposta editável*) com pré-visualização ao vivo em 16:9, controle de tamanho de fonte (com recomendação automática e alerta < 18pt), detector de transbordo (`verificador_layout.py`), botão **Dividir em 2 slides** (individual e em lote) para slides densos, filtros na barra lateral (incluindo *Pendente*), reordenação drag-and-drop, adição de slide manual e atalhos de teclado (`←`/`→`, `A`, `M`, `D`).
+   - Upload de imagem própria do professor para inserir em qualquer slide (com texto alternativo) e remoção individual de arquivos antes do envio.
+   - **Conta de Professor, Meu perfil e Turmas (SQLite local):** salva Planos de Ensino e revisões com auto-save por matéria/turma (com conta `Prof. Demo` em 1 clique) e tela **Meu perfil** para editar nome/e-mail, trocar senha e encerrar todas as sessões.
    - **Progresso real em background:** acompanhamento por etapa/slide com ETA suavizado (EMA + histerese) calibrado pelo histórico local.
 4. **Exportação PPTX acessível e Relatório de Curadoria:**
-   - Exporta `.pptx` em 3 temas acessíveis (**Acadêmico PUCPR** com logo oficial, **Moderno Claro**, **Alto Contraste WCAG AAA**) com slide final de *Referências da Aula*, notas de fontes, alt-text e continuação automática sem marcadores duplicados.
-   - Modo **Manter o design original**: atualiza apenas o texto no `.pptx` original ou converte `.pdf` preservando o fundo/diagramas com amostragem real de contraste WCAG por pixels.
-   - Suporte a **múltiplos decks** (1 PPTX consolidado com divisores de aula ou `.zip` separado) e **Relatório de Curadoria** em HTML e Markdown.
+   - Exporta `.pptx` em 3 temas acessíveis (**Acadêmico PUCPR** com logo oficial, **Moderno Claro**, **Alto Contraste WCAG AAA**) com slide(s) final(is) de *Referências da Aula* (sem corte em 8 itens, indicando os slides finais e excluindo `verificacao_manual`), notas agrupadas por alteração + *"A conferir pelo professor"*, alt-text e continuação automática sem marcadores duplicados.
+   - Modo **Manter o design original**: atualiza apenas o texto no `.pptx` original (mapeando por ID e preservando a ordem final) ou converte `.pdf` preservando o fundo/diagramas com amostragem real de contraste WCAG por pixels.
+   - Suporte a **múltiplos decks** (1 PPTX consolidado com divisores de aula ou `.zip` separado) e **Relatório de Curadoria** em HTML e Markdown com referências por alteração, **Índice de referências** e **Pendências de verificação manual**.
 
 ## O que fica de fora
 - Integração direta via API privada com AVA/Canvas ou Pergamum (a conferência da biblioteca usa link direto ao Pergamum e ficha assistida de aquisição).
@@ -28,13 +28,13 @@ Professores da PUCPR reutilizam apresentações (PPTX e PDF) de semestres anteri
 - Geração de vídeo (Omni) e transcrição de áudio.
 
 ## Como testar
-- Rodar os testes automatizados: `uv run python -m pytest -q` (40 testes cobrindo extração, WCAG, blindagem anti-alucinação, preservação de design PPTX/PDF, imagens/upload em slides, ETA, layout, links, login/SQLite e APIs).
+- Rodar os testes automatizados: `uv run python -m pytest -q` (148 testes cobrindo extração, WCAG por tamanho de texto, blindagem anti-alucinação e grounding, preservação de design PPTX/PDF, imagens/upload em slides, ETA, layout, links, login/Meu perfil/SQLite, referências detalhadas e APIs).
 - Conferir conta Google e rótulo `participante`: `uv run python -m app.verificar`.
 - Subir o servidor: `uv run uvicorn app.server:app --reload --port 8000` e abrir `http://localhost:8000`.
 - Fluxo rápido de demonstração:
   1. Clicar em **"Entrar como Prof. Demo"** (opcional, para turmas/auto-save) e **"Carregar exemplo pronto"** (ou subir PPTX/PDF + Plano de Ensino).
   2. Conferir a **Matriz de Cobertura**, revisar um slide com **De → Para + Motivo + Referências REAIS** e o novo slide sugerido.
-  3. Testar 1 ilustração sob demanda (**Nano Banana 2**), ajustar tema ou **Manter design original** e exportar o `.pptx` e o **Relatório de Curadoria**.
+  3. Inserir 1 imagem própria em um slide, ajustar tema ou **Manter design original** e exportar o `.pptx` e o **Relatório de Curadoria**.
 
 ## Fatias e entregas concluídas
 | # | Fatia / Entrega | Dono | Status | Capacidade do Gemini |
@@ -42,10 +42,9 @@ Professores da PUCPR reutilizam apresentações (PPTX e PDF) de semestres anteri
 | 1 | Extração PPTX/PDF/Plano + Bibliografia, auditoria WCAG, Matriz de Cobertura, análise De→Para e blindagem anti-alucinação (`extrator.py`, `acessibilidade.py`, `analisador.py`, `link_checker.py`, `verificador_layout.py`) | Arthur | Concluída | `gemini-3.8-flash` (multimodal + JSON + Grounding) |
 | 2 | Interface responsiva institucional PUCPR (Etapas 1–3, Matriz de Cobertura, revisão lado a lado, prévia 16:9, fontes/transbordo, filtros, atalhos, login/turmas e criação do zero) (`public/`) | Lucas + Arthur | Concluída | `gemini-3.8-flash` (via API) |
 | 3 | Geração `.pptx` nos 3 temas acessíveis + preservação de design PPTX/PDF + exportação múltipla (consolidado/`.zip`), Relatório HTML/MD, SQLite e jobs com ETA (`temas.py`, `gerador_pptx.py`, `relatorio.py`, `db.py`, `server.py`) | André + Arthur | Concluída | — (`python-pptx`, `pymupdf`, `pillow`) |
-| 4 | Ilustração sob demanda por slide (Nano Banana 2), upload de imagem própria e fluxo de exemplo pronto (`ilustrador.py`, `exemplos/resposta_exemplo.json`) | André + Lucas | Concluída | `gemini-3.1-flash-image` (Nano Banana 2) |
+| 4 | Upload de imagem própria do professor por slide e fluxo de exemplo pronto (`ilustrador.py`, `exemplos/resposta_exemplo.json`) | André + Lucas | Concluída | — |
 
 ## Ferramentas e modelos de IA usados
 - **Gemini multimodal (`gemini-3.8-flash`)** via Vertex AI (`app/ia.py`): curadoria contra o Plano de Ensino, geração de novos slides/apresentações, divisão de slides densos, ficha de aquisição da biblioteca e verificação factual com Google Search Grounding + filtro whitelist em Python.
-- **Nano Banana 2 (`gemini-3.1-flash-image`)** via Vertex AI (`app/ia.py`): geração opcional de ilustrações didáticas sob demanda por slide.
 - **Backend:** Python 3.12 (`uv`), FastAPI, SQLite, `python-pptx`, `pymupdf`, `python-docx`, `pillow`, `pytest`.
 - **Frontend:** HTML/CSS/JS com Tailwind CSS e ícones Lucide em `public/`.

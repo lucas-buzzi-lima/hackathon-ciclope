@@ -122,6 +122,7 @@ class SlideExportacao(BaseModel):
     notas: str = ""
     alteracoes: list[AlteracaoSugerida] = Field(default_factory=list)
     fontes: list[Fonte] = Field(default_factory=list)
+    alertas_acessibilidade: list[AlertaAcessibilidade] = Field(default_factory=list)
     ilustracao_url: str | None = None
     ilustracao_alt: str | None = None
     ajustes_layout: list[str] = Field(default_factory=list)
@@ -169,19 +170,11 @@ class RelatorioRequest(BaseModel):
     deck_id: str
     nome_arquivo: str
     formato: Literal["html", "markdown"] = "html"
+    tema: str = "academico_pucpr"
     score_acessibilidade_antes: int = Field(ge=0, le=100)
     cobertura_plano: CoberturaPlano | None = None
     slides: list[SlideExportacao]
     solicitacoes_aquisicao: list["SolicitacaoAquisicaoResponse"] = Field(default_factory=list)
-
-
-class IlustrarRequest(BaseModel):
-    sessao_id: str
-    deck_id: str
-    slide_id: str
-    titulo: str
-    topicos: list[str] = Field(default_factory=list)
-    tema: TemaNome = "pucpr"
 
 
 class IlustrarResponse(BaseModel):
@@ -229,6 +222,7 @@ class DividirSlideRequest(BaseModel):
     titulo: str
     topicos: list[str] = Field(default_factory=list)
     notas: str = ""
+    tem_imagem: bool = False
 
 
 class DividirSlideResponse(BaseModel):

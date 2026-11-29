@@ -75,16 +75,27 @@ def auditar_slide(slide: SlideExtraido) -> list[AlertaAcessibilidade]:
                 )
             )
 
-    # 2. Contraste WCAG AA (razão >= 4.5:1)
+    # 2. Contraste WCAG AA (3:1 para texto grande >= 18pt ou >= 14pt negrito; 4.5:1 para texto normal)
     pior_razao: float | None = None
     pior_par: tuple[RGB, RGB] | None = None
-    for cor_txt, cor_bg in slide.pares_cores:
+    pior_minimo: float = 4.5
+    pior_deficit: float = 0.0
+    for entrada in slide.pares_cores:
+        if len(entrada) >= 4:
+            cor_txt, cor_bg, tam_pt, negrito = entrada[0], entrada[1], entrada[2], bool(entrada[3])
+        else:
+            cor_txt, cor_bg, tam_pt, negrito = entrada[0], entrada[1], None, False
+        eh_grande = tam_pt is not None and (tam_pt >= 18.0 or (tam_pt >= 14.0 and negrito))
+        minimo_wcag = 3.0 if eh_grande else 4.5
         razao = razao_contraste(cor_txt, cor_bg)
-        if pior_razao is None or razao < pior_razao:
+        deficit = minimo_wcag - razao
+        if deficit > 0 and (pior_razao is None or deficit > pior_deficit):
             pior_razao = razao
             pior_par = (cor_txt, cor_bg)
+            pior_minimo = minimo_wcag
+            pior_deficit = deficit
 
-    if pior_razao is not None and pior_par is not None and pior_razao < 4.5:
+    if pior_razao is not None and pior_par is not None:
         cor_txt, cor_bg = pior_par
         alertas.append(
             AlertaAcessibilidade(
@@ -92,7 +103,7 @@ def auditar_slide(slide: SlideExtraido) -> list[AlertaAcessibilidade]:
                 severidade="alta",
                 mensagem=(
                     f"Baixo contraste entre texto ({_rgb_hex(cor_txt)}) e fundo ({_rgb_hex(cor_bg)}): "
-                    f"razão {pior_razao:.1f}:1 (mínimo WCAG AA: 4.5:1)."
+                    f"razão {pior_razao:.1f}:1 (mínimo WCAG AA: {pior_minimo:.1f}:1)."
                 ),
             )
         )

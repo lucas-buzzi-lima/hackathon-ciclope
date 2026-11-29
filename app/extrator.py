@@ -50,7 +50,7 @@ class SlideExtraido:
     imagens: list[ImagemExtraida] = field(default_factory=list)
     pagina_imagem_caminho: str | None = None
     menor_fonte_pt: float | None = None
-    pares_cores: list[tuple[RGB, RGB]] = field(default_factory=list)
+    pares_cores: list[tuple] = field(default_factory=list)
     total_palavras: int = 0
     tem_titulo: bool = False
 
@@ -241,24 +241,28 @@ def extrair_pptx(
                 if not txt:
                     continue
 
-                if p.font.size is not None:
-                    tamanhos_pt.append(round(p.font.size.pt, 1))
+                tam_p = round(p.font.size.pt, 1) if p.font.size is not None else None
+                bold_p = bool(p.font.bold)
+                if tam_p is not None:
+                    tamanhos_pt.append(tam_p)
 
                 cor_p = _rgb_de_cor_pptx(p.font.color)
                 if cor_p is not None:
-                    pares_cores.append((cor_p, fundo_shape))
+                    pares_cores.append((cor_p, fundo_shape, tam_p, bold_p))
 
                 for run in p.runs:
                     if not run.text.strip():
                         continue
+                    tam_r = round(run.font.size.pt, 1) if run.font.size is not None else tam_p
+                    bold_r = bool(run.font.bold) if run.font.bold is not None else bold_p
                     if run.font.size is not None:
                         tamanhos_pt.append(round(run.font.size.pt, 1))
                     cor_r = _rgb_de_cor_pptx(run.font.color)
                     if cor_r is not None:
-                        pares_cores.append((cor_r, fundo_shape))
+                        pares_cores.append((cor_r, fundo_shape, tam_r, bold_r))
                     elif fundo_shape != (255, 255, 255) and cor_p is None:
                         # Fundo colorido com cor de texto padrão (preto)
-                        pares_cores.append(((0, 0, 0), fundo_shape))
+                        pares_cores.append(((0, 0, 0), fundo_shape, tam_r, bold_r))
 
                 if eh_tit and not titulo:
                     titulo = txt.replace("\n", " ")
@@ -348,7 +352,9 @@ def extrair_pdf_slides(
                             maior_span = max(maior_span, sz)
                         cor = _rgb_de_int_pdf(s.get("color"))
                         if cor is not None:
-                            pares_cores.append((cor, fundo_padrao))
+                            tam_span = round(float(sz), 1) if sz and sz > 0 else None
+                            bold_span = bool(int(s.get("flags") or 0) & 16)
+                            pares_cores.append((cor, fundo_padrao, tam_span, bold_span))
                     linhas_com_fonte.append((texto_linha, maior_span))
 
             titulo = ""
@@ -457,12 +463,16 @@ def extrair_plano_ensino(
 
     combinado = "\n\n".join(p for p in partes if p).strip()
     if len(combinado) > max_chars:
+        biblio_completa = extrair_bibliografia_plano(combinado)
         combinado = combinado[:max_chars].rstrip() + "\n[... conteúdo truncado pelo limite de tamanho]"
+        if biblio_completa:
+            bloco_bib = "\n".join(f"- {b}" for b in biblio_completa)
+            combinado += f"\n\nBibliografia (extraída do plano completo):\n{bloco_bib}"
     return combinado
 
 
 _BIBLIO_HEADER_RE = re.compile(
-    r"^\s*(?:bibliografia(?:\s+b[aá]sica|\s+complementar)?|refer[eê]ncias(?:\s+bibliogr[aá]ficas)?)\s*:?\s*$",
+    r"^\s*(?:bibliografia(?:\s+b[aá]sica|\s+complementar|\s*\([^)]*\))?|refer[eê]ncias(?:\s+bibliogr[aá]ficas)?)\s*:?\s*$",
     re.IGNORECASE,
 )
 _NOVA_SECAO_RE = re.compile(

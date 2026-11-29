@@ -98,6 +98,48 @@ def verificar_url(url: str, timeout: float = 3.5) -> dict:
     return {"url": url, "ok": False, "status_code": None, "erro": "Não verificado"}
 
 
+class _SemRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def resolver_redirecionamento(url: str, timeout: float = 3.0) -> str | None:
+    """Resolve redirecionamento HTTP(S) (ex.: grounding-api-redirect do Vertex AI) em 1 requisição,
+    lendo o cabeçalho Location sem precisar baixar o site de destino, com proteção SSRF."""
+    u = (url or "").strip()
+    if not u.lower().startswith(("http://", "https://")):
+        return None
+    parsed = urlparse(u)
+    if not parsed.hostname or _host_eh_interno_ou_privado(parsed.hostname):
+        return None
+
+    opener = urllib.request.build_opener(_SemRedirect)
+    for metodo in ("HEAD", "GET"):
+        req = urllib.request.Request(u, headers=_HEADERS, method=metodo)
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                final_url = (resp.geturl() or "").strip()
+                if final_url.lower().startswith(("http://", "https://")):
+                    p_final = urlparse(final_url)
+                    if p_final.hostname and not _host_eh_interno_ou_privado(p_final.hostname):
+                        return final_url
+                return None
+        except urllib.error.HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308):
+                loc = (exc.headers.get("Location") or "").strip()
+                if loc.lower().startswith(("http://", "https://")):
+                    p_loc = urlparse(loc)
+                    if p_loc.hostname and not _host_eh_interno_ou_privado(p_loc.hostname):
+                        return loc
+                return None
+            if metodo == "HEAD" and exc.code in (403, 405, 501):
+                continue
+            return None
+        except Exception:
+            return None
+    return None
+
+
 def verificar_urls_em_lote(urls: list[str], max_urls: int = 15, timeout: float = 3.5) -> list[dict]:
     """Verifica uma lista de URLs em paralelo respeitando limite máximo."""
     unicas: list[str] = []

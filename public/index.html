@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&display=swap" rel="stylesheet">
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://unpkg.com/lucide@0.469.0"></script>
   <script>
     tailwind.config = {
       theme: {
@@ -135,9 +135,12 @@
           </button>
         </nav>
 
-        <!-- Direita: Conta + Entrar e Criar conta (deslogado) / Sair (logado) -->
+        <!-- Direita: Conta + Entrar e Criar conta (deslogado) / Meu perfil e Sair (logado) -->
         <div class="flex items-center justify-end gap-2.5 shrink-0 text-sm">
-          <span id="header-prof-nome" class="font-medium text-white/95 truncate max-w-[140px] sm:max-w-[180px]">Visitante</span>
+          <button id="header-prof-nome" type="button" disabled aria-haspopup="dialog"
+            class="font-medium text-white/95 truncate max-w-[160px] sm:max-w-[200px] px-2 py-1.5 rounded-lg transition disabled:cursor-default enabled:hover:bg-white/15 enabled:underline-offset-2 enabled:hover:underline">
+            Visitante
+          </button>
           <button id="btn-abrir-login" type="button" class="px-3.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 font-semibold text-white transition">
             Entrar
           </button>
@@ -259,6 +262,17 @@
               <i data-lucide="file-text" class="text-puc-vinho"></i>
               <span class="text-sm font-semibold text-puc-tinta" id="label-plano-arquivo">Arraste ou selecione PDF / DOCX do Plano de Ensino</span>
             </label>
+            <div id="plano-arquivo-selecionado" class="hidden flex items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-puc-papel px-3 py-1.5 text-sm">
+              <div class="min-w-0 flex items-center gap-2">
+                <i data-lucide="file-text" class="text-puc-vinho shrink-0"></i>
+                <span id="plano-arquivo-nome" class="truncate font-medium text-puc-tinta"></span>
+                <span id="plano-arquivo-tamanho" class="text-xs text-puc-apoio shrink-0"></span>
+              </div>
+              <button id="btn-remover-plano-arquivo" type="button" aria-label="Remover arquivo do Plano de Ensino"
+                class="min-h-[44px] min-w-[44px] px-3 inline-flex items-center justify-center rounded-lg text-xs font-semibold text-red-700 hover:bg-red-50 transition shrink-0">
+                Remover
+              </button>
+            </div>
 
             <div class="space-y-2">
               <div class="flex items-center justify-between">
@@ -779,11 +793,11 @@
           <div id="box-modo-multiplos" class="hidden pt-6 border-t border-zinc-200 space-y-3">
             <h3 class="font-editorial text-lg font-bold text-puc-tinta">Múltiplas apresentações detectadas</h3>
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-              <label class="flex items-start gap-2.5 p-3 rounded-xl border border-zinc-300 cursor-pointer hover:border-puc-vinho bg-white">
-                <input type="radio" name="modo-multiplos" value="consolidado" class="mt-0.5 accent-puc-vinho" checked>
+              <label id="label-modo-consolidado" class="flex items-start gap-2.5 p-3 rounded-xl border border-zinc-300 cursor-pointer hover:border-puc-vinho bg-white">
+                <input id="radio-modo-consolidado" type="radio" name="modo-multiplos" value="consolidado" class="mt-0.5 accent-puc-vinho" checked>
                 <span>
                   <strong class="block text-puc-tinta">1 PPTX consolidado</strong>
-                  <span class="text-xs text-puc-apoio">Tudo unido com slides divisores por aula</span>
+                  <span id="desc-modo-consolidado" class="text-xs text-puc-apoio">Tudo unido com slides divisores por aula</span>
                 </span>
               </label>
               <label class="flex items-start gap-2.5 p-3 rounded-xl border border-zinc-300 cursor-pointer hover:border-puc-vinho bg-white">
@@ -802,6 +816,18 @@
               </label>
             </div>
           </div>
+
+          <!-- Índice de referências do deck (4.3) -->
+          <details id="det-indice-referencias" class="pt-6 border-t border-zinc-200 group">
+            <summary class="flex items-center justify-between py-2 text-sm font-semibold text-puc-tinta hover:text-puc-vinho">
+              <span class="flex items-center gap-2">
+                <i data-lucide="book-marked"></i>
+                <span id="resumo-indice-referencias">Índice de referências do deck</span>
+              </span>
+              <i data-lucide="chevron-down" class="chevron-rot text-puc-apoio"></i>
+            </summary>
+            <div id="lista-indice-referencias" class="pt-3 space-y-3 text-sm"></div>
+          </details>
 
           <!-- Ações de Download e Prévia -->
           <div class="pt-6 border-t border-zinc-200 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
@@ -888,6 +914,60 @@
           <span id="analise-progresso-slides">0 slides</span>
           <span id="analise-eta-texto" class="font-semibold text-puc-tinta">Calculando…</span>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Meu perfil (4.2) -->
+  <div id="modal-perfil" role="dialog" aria-modal="true" aria-labelledby="modal-perfil-titulo" class="hidden fixed inset-0 z-50 bg-zinc-950/55 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-zinc-200 shadow-2xl max-w-md w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between pb-3 border-b border-zinc-200">
+        <div class="flex items-center gap-2.5">
+          <img src="/logo/pucpr_cor.png" alt="PUCPR" class="h-6 w-auto">
+          <h3 id="modal-perfil-titulo" class="font-editorial text-xl font-bold text-puc-tinta">Meu perfil</h3>
+        </div>
+        <button id="btn-fechar-modal-perfil" type="button" class="text-sm font-semibold text-puc-apoio hover:text-puc-tinta">Fechar</button>
+      </div>
+
+      <p id="perfil-aviso-demo" class="hidden rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900">
+        Conta de demonstração PUCPR: você pode alterar o nome de exibição, mas e-mail e senha permanecem bloqueados.
+      </p>
+
+      <form id="form-perfil-dados" class="space-y-3">
+        <div>
+          <label for="perfil-nome" class="block text-sm font-semibold text-puc-tinta mb-1">Nome completo</label>
+          <input id="perfil-nome" type="text" required minlength="2" class="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm">
+        </div>
+        <div>
+          <label for="perfil-email" class="block text-sm font-semibold text-puc-tinta mb-1">E-mail institucional</label>
+          <input id="perfil-email" type="email" required class="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm disabled:bg-zinc-100 disabled:text-zinc-500">
+        </div>
+        <p id="perfil-dados-msg" role="status" aria-live="polite" class="hidden text-sm font-medium"></p>
+        <button type="submit" class="w-full bg-puc-vinho hover:bg-puc-escuro text-white font-semibold py-2.5 rounded-xl text-sm transition">
+          Salvar dados do perfil
+        </button>
+      </form>
+
+      <form id="form-perfil-senha" class="pt-4 border-t border-zinc-200 space-y-3">
+        <h4 class="text-sm font-semibold text-puc-tinta">Alterar senha</h4>
+        <div>
+          <label for="perfil-senha-atual" class="block text-sm font-semibold text-puc-tinta mb-1">Senha atual</label>
+          <input id="perfil-senha-atual" type="password" required minlength="4" class="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm disabled:bg-zinc-100">
+        </div>
+        <div>
+          <label for="perfil-senha-nova" class="block text-sm font-semibold text-puc-tinta mb-1">Nova senha</label>
+          <input id="perfil-senha-nova" type="password" required minlength="4" placeholder="Mínimo 4 caracteres" class="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm disabled:bg-zinc-100">
+        </div>
+        <p id="perfil-senha-msg" role="status" aria-live="polite" class="hidden text-sm font-medium"></p>
+        <button id="btn-salvar-perfil-senha" type="submit" class="w-full border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta font-semibold py-2.5 rounded-xl text-sm transition disabled:opacity-50">
+          Alterar senha
+        </button>
+      </form>
+
+      <div class="pt-4 border-t border-zinc-200">
+        <button id="btn-perfil-sair-todas" type="button" class="w-full border border-red-200 bg-red-50 hover:bg-red-100 text-red-800 font-semibold py-2.5 rounded-xl text-sm transition">
+          Encerrar todas as sessões
+        </button>
       </div>
     </div>
   </div>

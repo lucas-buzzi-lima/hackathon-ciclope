@@ -216,6 +216,73 @@ def remover_token_sessao(token: str, db_path: Path | None = None) -> None:
         conn.execute("DELETE FROM sessoes_auth WHERE token = ?", (token,))
 
 
+def atualizar_professor(
+    professor_id: int,
+    nome: str,
+    email: str,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    inicializar_db(db_path)
+    nome_limpo = nome.strip()
+    email_norm = email.strip().lower()
+    with _conectar(db_path) as conn:
+        try:
+            conn.execute(
+                "UPDATE professores SET nome = ?, email = ? WHERE id = ?",
+                (nome_limpo, email_norm, professor_id),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("Já existe um professor cadastrado com este e-mail.") from exc
+        row = conn.execute(
+            "SELECT id, nome, email FROM professores WHERE id = ?",
+            (professor_id,),
+        ).fetchone()
+        if not row:
+            raise ValueError("Professor não encontrado.")
+        return dict(row)
+
+
+def atualizar_senha_professor(
+    professor_id: int,
+    senha_atual: str,
+    nova_senha: str,
+    db_path: Path | None = None,
+) -> bool:
+    inicializar_db(db_path)
+    with _conectar(db_path) as conn:
+        row = conn.execute(
+            "SELECT senha_hash FROM professores WHERE id = ?",
+            (professor_id,),
+        ).fetchone()
+        if not row or not verificar_senha(senha_atual, row["senha_hash"]):
+            return False
+        conn.execute(
+            "UPDATE professores SET senha_hash = ? WHERE id = ?",
+            (hash_senha(nova_senha), professor_id),
+        )
+        return True
+
+
+def remover_todas_sessoes_professor(
+    professor_id: int,
+    exceto_token: str | None = None,
+    db_path: Path | None = None,
+) -> int:
+    inicializar_db(db_path)
+    with _conectar(db_path) as conn:
+        if exceto_token:
+            cur = conn.execute(
+                "DELETE FROM sessoes_auth WHERE professor_id = ? AND token <> ?",
+                (professor_id, exceto_token),
+            )
+        else:
+            cur = conn.execute(
+                "DELETE FROM sessoes_auth WHERE professor_id = ?",
+                (professor_id,),
+            )
+        return int(cur.rowcount or 0)
+
+
 # --------------------------------------------------------------------------- turmas & planos de ensino
 
 

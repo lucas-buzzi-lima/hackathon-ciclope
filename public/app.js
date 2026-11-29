@@ -35,6 +35,8 @@ const state = {
   filtroSidebar: "todos",
   undoDivisaoLote: null,
   visibilidadeSlide: { original: true, atualizado: true },
+  arquivosDecks: [],
+  arquivoPlano: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -70,6 +72,7 @@ function nivelStatusSlide(slide, layoutInfo) {
 }
 
 const DECISAO_LABEL = {
+  pendente: "Pendente de revisão",
   aprovado: "Atualização aprovada",
   original: "Original mantido",
   descartado: "Removido do PPTX",
@@ -290,7 +293,12 @@ async function restaurarSessaoAuth() {
 
 function atualizarUIAuth() {
   const logado = Boolean(state.professor);
-  $("header-prof-nome").textContent = logado ? state.professor.nome : "Visitante";
+  const nomeEl = $("header-prof-nome");
+  if (nomeEl) {
+    nomeEl.textContent = logado ? state.professor.nome : "Visitante";
+    nomeEl.disabled = !logado;
+    nomeEl.title = logado ? "Abrir Meu perfil" : "";
+  }
   $("btn-abrir-login").classList.toggle("hidden", logado);
   $("btn-abrir-cadastro")?.classList.toggle("hidden", logado);
   $("btn-sair").classList.toggle("hidden", !logado);
@@ -536,7 +544,11 @@ async function executarJobComProgressoReal(endpointIniciar, fd, tituloOverlay = 
     slidesEl.textContent = `0 de ${initData.total_slides} slides`;
     etaEl.textContent = "Calculando tempo estimado…";
 
+    const prazoFinal = Date.now() + 20 * 60 * 1000; // 3.2: prazo máximo de 20 minutos
     while (true) {
+      if (Date.now() > prazoFinal) {
+        throw new Error("A análise excedeu o prazo limite de 20 minutos. Tente novamente com menos slides por vez.");
+      }
       await new Promise((r) => setTimeout(r, 900));
       const resSt = await fetch(`/api/analisar/status/${jobId}`);
       const st = await resSt.json();
@@ -663,7 +675,7 @@ function carregarAnalise(data) {
   data.decks.forEach((deck) => {
     deck.slides.forEach((slide) => {
       const k = slideKey(deck.deck_id, slide.id);
-      state.decisoes[k] = slide.status_analise === "ok" ? "original" : "aprovado";
+      state.decisoes[k] = !slide.eh_novo && slide.status_analise === "ok" ? "original" : "pendente";
       state.edicoes[k] = {
         titulo: slide.sugerido.titulo || "",
         topicos: [...(slide.sugerido.topicos || [])],
@@ -675,6 +687,90 @@ function carregarAnalise(data) {
   inicializarFontesELayout(data);
   goToStep(2);
   agendarAutoSave();
+}
+
+function renderListaDecksSelecionados() {
+  const lista = $("lista-decks-selecionados");
+  if (!lista) return;
+  lista.innerHTML = "";
+  state.arquivosDecks.forEach((f, idx) => {
+    const li = document.createElement("li");
+    li.className = "py-1.5 flex items-center justify-between gap-2";
+    li.innerHTML = `
+      <span class="truncate font-medium text-puc-tinta">${escapeHtml(f.name)}</span>
+      <div class="flex items-center gap-2 shrink-0">
+        <span class="text-puc-apoio text-xs">${Math.max(1, Math.round(f.size / 1024))} KB</span>
+        <button type="button" onclick="removerArquivoDeck(${idx})" aria-label="Remover ${escapeHtml(f.name)}"
+          class="min-h-[44px] min-w-[44px] px-3 inline-flex items-center justify-center rounded-lg text-xs font-semibold text-red-700 hover:bg-red-50 transition">
+          Remover
+        </button>
+      </div>
+    `;
+    lista.appendChild(li);
+  });
+  const escopoAuto = state.arquivosDecks.length > 1 ? "plano_inteiro" : "aula_unica";
+  const radio = document.querySelector(`input[name="escopo_analise"][value="${escopoAuto}"]`);
+  if (radio) radio.checked = true;
+}
+
+function adicionarArquivosDecks(fileList) {
+  const recebidos = Array.from(fileList || []);
+  const invalidos = [];
+  recebidos.forEach((f) => {
+    const nome = (f.name || "").toLowerCase();
+    if (!nome.endsWith(".pptx") && !nome.endsWith(".pdf")) {
+      invalidos.push(f.name || "arquivo");
+      return;
+    }
+    const jaExiste = state.arquivosDecks.some(
+      (ex) => ex.name === f.name && ex.size === f.size && ex.lastModified === f.lastModified
+    );
+    if (!jaExiste) state.arquivosDecks.push(f);
+  });
+  const inp = $("input-decks");
+  if (inp) inp.value = "";
+  if (invalidos.length) {
+    showAlert(`Formato inválido ignorado (${invalidos.join(", ")}). Envie apenas .pptx ou .pdf.`, "info");
+  }
+  renderListaDecksSelecionados();
+}
+
+window.removerArquivoDeck = function (idx) {
+  state.arquivosDecks.splice(idx, 1);
+  renderListaDecksSelecionados();
+};
+
+function definirArquivoPlano(file) {
+  const bar = $("plano-arquivo-selecionado");
+  const nomeEl = $("plano-arquivo-nome");
+  const tamEl = $("plano-arquivo-tamanho");
+  const lbl = $("label-plano-arquivo");
+  const inp = $("input-plano-arquivo");
+  if (inp) inp.value = "";
+
+  if (!file) {
+    state.arquivoPlano = null;
+    if (bar) bar.classList.add("hidden");
+    if (lbl) lbl.textContent = "Arraste ou selecione PDF / DOCX do Plano de Ensino";
+    return;
+  }
+  const nomeLow = (file.name || "").toLowerCase();
+  if (![".pdf", ".docx", ".txt"].some((ext) => nomeLow.endsWith(ext))) {
+    showAlert("Formato inválido para o Plano de Ensino. Use .pdf, .docx ou .txt.", "error");
+    return;
+  }
+  state.arquivoPlano = file;
+  if (lbl) lbl.textContent = `Selecionado: ${file.name}`;
+  if (nomeEl) nomeEl.textContent = file.name;
+  if (tamEl) tamEl.textContent = `${Math.max(1, Math.round(file.size / 1024))} KB`;
+  if (bar) bar.classList.remove("hidden");
+  refreshIcons();
+}
+
+function limparArquivosSelecionados() {
+  state.arquivosDecks = [];
+  renderListaDecksSelecionados();
+  definirArquivoPlano(null);
 }
 
 // ==================== ETAPA 1 ====================
@@ -691,8 +787,11 @@ function setupStep1() {
     $("wrap-salvar-plano-padrao").classList.remove("hidden");
     $("wrap-salvar-plano-padrao").classList.add("flex");
     $("input-plano-texto").value = "";
-    $("input-plano-arquivo").value = "";
-    $("label-plano-arquivo").textContent = "Selecionar PDF ou DOCX do Plano de Ensino";
+    definirArquivoPlano(null);
+  });
+
+  $("btn-remover-plano-arquivo")?.addEventListener("click", () => {
+    definirArquivoPlano(null);
   });
 
   // Item 5: Alternância Atualizar antiga vs Criar apresentação nova
@@ -715,7 +814,7 @@ function setupStep1() {
 
   $("btn-gerar-apresentacao").addEventListener("click", async () => {
     const tema = $("input-tema-nova-aula").value.trim();
-    const planoFile = $("input-plano-arquivo").files[0];
+    const planoFile = state.arquivoPlano;
     const planoTexto = $("input-plano-texto").value.trim();
     if (!tema) {
       showAlert("Informe a aula ou tema do Plano de Ensino para criar a apresentação.", "error");
@@ -741,6 +840,7 @@ function setupStep1() {
         fd,
         "Criando apresentação nova"
       );
+      limparArquivosSelecionados();
       carregarAnalise(data);
     } catch (err) {
       showAlert(`Erro ao criar apresentação: ${err.message}`, "error");
@@ -753,7 +853,7 @@ function setupStep1() {
   $("btn-salvar-plano-turma").addEventListener("click", async () => {
     if (!state.turmaAtivaId) return;
     const fd = new FormData();
-    const planoFile = $("input-plano-arquivo").files[0];
+    const planoFile = state.arquivoPlano;
     if (planoFile) fd.append("plano_arquivo", planoFile);
     fd.append("plano_texto", $("input-plano-texto").value.trim());
     try {
@@ -764,6 +864,7 @@ function setupStep1() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || "Falha ao salvar plano.");
+      definirArquivoPlano(null);
       await carregarTurmas();
       showAlert("Plano de Ensino e bibliografia salvos na turma.", "success");
     } catch (err) {
@@ -772,29 +873,16 @@ function setupStep1() {
   });
 
   $("input-plano-arquivo").addEventListener("change", (e) => {
-    const file = e.target.files[0];
-    $("label-plano-arquivo").textContent = file ? `Selecionado: ${file.name}` : "Selecionar PDF ou DOCX do Plano de Ensino";
+    const file = e.target.files?.[0] || null;
+    if (file) definirArquivoPlano(file);
   });
 
   $("input-decks").addEventListener("change", (e) => {
-    const files = Array.from(e.target.files || []);
-    const lista = $("lista-decks-selecionados");
-    lista.innerHTML = "";
-    files.forEach((f) => {
-      const li = document.createElement("li");
-      li.className = "py-2 flex items-center justify-between gap-2";
-      li.innerHTML = `<span class="truncate font-medium text-puc-tinta">${escapeHtml(f.name)}</span><span class="text-puc-apoio shrink-0">${(f.size / 1024).toFixed(0)} KB</span>`;
-      lista.appendChild(li);
-    });
-    // Seleciona automaticamente o escopo mais provável (1 arquivo -> aula única; 2+ -> disciplina inteira)
-    const escopoAuto = files.length > 1 ? "plano_inteiro" : "aula_unica";
-    const radio = document.querySelector(`input[name="escopo_analise"][value="${escopoAuto}"]`);
-    if (radio) radio.checked = true;
+    adicionarArquivosDecks(e.target.files);
   });
 
   $("btn-analisar").addEventListener("click", async () => {
-    const decksInput = $("input-decks");
-    if (!decksInput.files || decksInput.files.length === 0) {
+    if (!state.arquivosDecks.length) {
       showAlert("Selecione pelo menos 1 arquivo PPTX ou PDF para analisar.", "error");
       return;
     }
@@ -805,7 +893,7 @@ function setupStep1() {
 
     try {
       const fd = new FormData();
-      const planoFile = $("input-plano-arquivo").files[0];
+      const planoFile = state.arquivoPlano;
       if (planoFile) fd.append("plano_arquivo", planoFile);
       const planoTexto = $("input-plano-texto").value.trim();
       if (planoTexto) fd.append("plano_texto", planoTexto);
@@ -823,9 +911,10 @@ function setupStep1() {
       }
       const escopoEl = document.querySelector('input[name="escopo_analise"]:checked');
       fd.append("escopo_analise", escopoEl ? escopoEl.value : "aula_unica");
-      Array.from(decksInput.files).forEach((f) => fd.append("decks", f));
+      state.arquivosDecks.forEach((f) => fd.append("decks", f));
 
       const data = await executarAnaliseComProgressoReal(fd);
+      limparArquivosSelecionados();
       carregarAnalise(data);
     } catch (err) {
       showAlert(`Erro na análise: ${err.message}`, "error");
@@ -844,6 +933,7 @@ function setupStep1() {
       if (!res.ok) res = await fetch("/exemplos/resposta_exemplo.json");
       if (!res.ok) throw new Error("Não foi possível carregar o exemplo pronto.");
       const data = await res.json();
+      limparArquivosSelecionados();
       carregarAnalise(data);
     } catch (err) {
       showAlert(`Erro ao carregar exemplo: ${err.message}`, "error");
@@ -1179,6 +1269,9 @@ function slideCorrespondeFiltro(deck, slide, filtro) {
       (slide.alertas_acessibilidade && slide.alertas_acessibilidade.length > 0)
     );
   }
+  if (filtro === "pendente") {
+    return (state.decisoes[k] || "pendente") === "pendente";
+  }
   if (filtro === "novos") {
     return Boolean(slide.eh_novo);
   }
@@ -1193,7 +1286,7 @@ window.definirFiltroSidebar = function (filtro) {
 function slidePrecisaDividir(deck, slide) {
   if (!deck || !slide) return false;
   const k = slideKey(deck.deck_id, slide.id);
-  if ((state.decisoes[k] || "aprovado") === "descartado") return false;
+  if ((state.decisoes[k] || "pendente") === "descartado") return false;
   const ed = state.edicoes[k] || { titulo: slide.sugerido?.titulo || "", topicos: slide.sugerido?.topicos || [] };
   const itens = (ed.topicos || []).filter((t) => String(t || "").trim());
   if (itens.length < 4) return false;
@@ -1223,6 +1316,7 @@ function renderListaSlidesNav() {
 
   const opcoesFiltro = [
     { id: "todos", label: "Todos" },
+    { id: "pendente", label: "Pendente" },
     { id: "desatualizado", label: "Conteúdo" },
     { id: "acessibilidade", label: "Acessibilidade" },
     { id: "novos", label: "Novos" },
@@ -1251,7 +1345,7 @@ function renderListaSlidesNav() {
   const itensFiltrados = [];
   deck.slides.forEach((s, idx) => {
     const k = slideKey(deck.deck_id, s.id);
-    const dec = state.decisoes[k] || "aprovado";
+    const dec = state.decisoes[k] || "pendente";
     if (dec === "aprovado") aprovados++;
     if (slideCorrespondeFiltro(deck, s, state.filtroSidebar)) {
       itensFiltrados.push({ s, idx, k });
@@ -1272,6 +1366,7 @@ function renderListaSlidesNav() {
       .map(({ s, idx, k }) => {
         const active = idx === state.slideIndex;
         const st = nivelStatusSlide(s, state.layoutSlide[k]);
+        const decItem = state.decisoes[k] || "pendente";
         const numTxt = String(idx + 1).padStart(2, "0");
         const titDisplay = state.edicoes[k]?.titulo || s.sugerido.titulo || "Slide em branco";
         return `
@@ -1289,6 +1384,7 @@ function renderListaSlidesNav() {
               <span class="w-2 h-2 rounded-full shrink-0 ${st.corPonto}" title="${escapeHtml(st.texto)}"></span>
               <span class="text-sm text-puc-apoio shrink-0">${numTxt}</span>
               <span class="text-sm truncate flex-1">${escapeHtml(titDisplay)}</span>
+              ${decItem === "pendente" ? `<span class="text-[11px] font-medium text-amber-800 shrink-0">Pendente</span>` : ""}
             </button>
             <div class="flex items-center pr-1 opacity-70 group-hover:opacity-100">
               <button type="button" onclick="moverSlide(${idx}, -1)" aria-label="Mover slide ${idx + 1} para cima" title="Mover para cima"
@@ -1559,7 +1655,7 @@ function renderSlideAtual() {
   if (!deck || !slide) return;
 
   const k = slideKey(deck.deck_id, slide.id);
-  const dec = state.decisoes[k] || "aprovado";
+  const dec = state.decisoes[k] || "pendente";
   const ed = state.edicoes[k];
 
   $("slide-numero-badge").textContent = slide.eh_novo ? "Novo slide sugerido" : `Slide ${slide.numero}`;
@@ -1596,7 +1692,7 @@ function renderSlideAtual() {
     if (editAltImg) editAltImg.value = "";
   }
 
-  // Divulgação progressiva: 1) Alterações sugeridas (recolhida por padrão)
+  // Divulgação progressiva: 1) Alterações sugeridas com fontes por alteração (4.3)
   const alts = slide.alteracoes || [];
   $("det-alteracoes").open = false;
   $("resumo-det-alteracoes").textContent = alts.length
@@ -1607,44 +1703,105 @@ function renderSlideAtual() {
   if (!alts.length) {
     altEl.innerHTML = `<p class="text-sm text-puc-apoio">Nenhuma alteração de conteúdo sugerida para este slide.</p>`;
   } else {
-    altEl.innerHTML = alts.map((alt) => `
-      <div class="pt-4 first:pt-0 space-y-2.5 text-sm prose-limit">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="font-semibold text-puc-tinta">${escapeHtml(CATEGORIA_LABEL[alt.categoria] || alt.categoria)}</span>
-          <span class="font-semibold ${alt.verificada ? "text-emerald-700" : "text-amber-700"}">
-            ${alt.verificada ? "Fonte verificada" : "Conferência manual recomendada"}
-          </span>
+    altEl.innerHTML = alts.map((alt, idxAlt) => {
+      const altDomId = `alt-card-${escapeAttr(alt.id || String(idxAlt + 1))}`;
+      const refsAlt = alt.referencias || [];
+      const fontesAltHtml = refsAlt.length
+        ? `
+          <div class="mt-2 rounded-lg bg-puc-papel border border-zinc-200 px-3 py-2 space-y-1.5">
+            <p class="text-xs font-semibold text-puc-tinta">Fontes desta alteração</p>
+            <ul class="space-y-1 text-xs">
+              ${refsAlt.map((r) => {
+                const tLbl = TIPO_FONTE_LABEL[r.tipo] || r.tipo || "Fonte";
+                const isManual = r.tipo === "verificacao_manual";
+                return `
+                  <li class="${isManual ? "text-amber-900" : "text-puc-tinta"}">
+                    <span class="font-medium ${isManual ? "text-amber-800" : "text-puc-apoio"}">${escapeHtml(tLbl)} · </span>
+                    ${r.url
+                      ? `<a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer" class="text-puc-vinho font-semibold underline">${escapeHtml(r.titulo)}</a>`
+                      : `<span class="font-semibold">${escapeHtml(r.titulo)}</span>`
+                    }
+                    ${r.trecho_evidencia ? `<span class="block text-puc-apoio italic mt-0.5">"${escapeHtml(r.trecho_evidencia)}"</span>` : ""}
+                  </li>
+                `;
+              }).join("")}
+            </ul>
+          </div>
+        `
+        : (!alt.verificada
+            ? `<p class="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">A conferir pelo professor (nenhuma fonte verificada vinculada).</p>`
+            : "");
+      return `
+        <div id="${altDomId}" class="pt-4 first:pt-0 space-y-2.5 text-sm prose-limit scroll-mt-24">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-semibold text-puc-tinta">Alteração ${idxAlt + 1} · ${escapeHtml(CATEGORIA_LABEL[alt.categoria] || alt.categoria)}</span>
+            <span class="font-semibold ${alt.verificada ? "text-emerald-700" : "text-amber-700"}">
+              ${alt.verificada ? "Fonte verificada" : "Conferência manual recomendada"}
+            </span>
+          </div>
+          <p><strong class="text-red-800">De:</strong> ${renderTextoExpansivel(alt.o_que_muda)}</p>
+          <p><strong class="text-emerald-800">Para:</strong> ${renderTextoExpansivel(alt.para_o_que_muda)}</p>
+          <p class="text-puc-apoio"><strong class="text-puc-tinta">Motivo:</strong> ${renderTextoExpansivel(alt.motivo)}</p>
+          ${fontesAltHtml}
         </div>
-        <p><strong class="text-red-800">De:</strong> ${renderTextoExpansivel(alt.o_que_muda)}</p>
-        <p><strong class="text-emerald-800">Para:</strong> ${renderTextoExpansivel(alt.para_o_que_muda)}</p>
-        <p class="text-puc-apoio"><strong class="text-puc-tinta">Motivo:</strong> ${renderTextoExpansivel(alt.motivo)}</p>
-      </div>
-    `).join("");
+      `;
+    }).join("");
   }
 
-  // Divulgação progressiva: 2) Referências e Biblioteca PUCPR (recolhida por padrão)
-  const todasRefs = [];
-  alts.forEach((alt) => {
+  // Divulgação progressiva: 2) Referências deduplicadas do slide + grupo "A conferir pelo professor" (4.3)
+  const gruposMap = new Map();
+  const adicionarAoMapa = (ref, altId, refIdx, altNum, altCat) => {
+    const chave = `${String(ref.tipo || "")}|${String(ref.titulo || "").trim().toLowerCase()}|${String(ref.url || "").trim().toLowerCase()}`;
+    if (!gruposMap.has(chave)) {
+      gruposMap.set(chave, { ref, altId, refIdx, usos: [] });
+    }
+    if (altNum !== null) {
+      const entry = gruposMap.get(chave);
+      if (!entry.usos.some((u) => u.altId === altId)) {
+        entry.usos.push({ altId, altNum, altCat });
+      }
+    }
+  };
+
+  alts.forEach((alt, idxAlt) => {
     (alt.referencias || []).forEach((ref, refIdx) => {
-      todasRefs.push({ ref, altId: alt.id, refIdx });
+      adicionarAoMapa(ref, alt.id, refIdx, idxAlt + 1, CATEGORIA_LABEL[alt.categoria] || alt.categoria);
     });
   });
-  if (!todasRefs.length && slide.fontes && slide.fontes.length) {
+  if (gruposMap.size === 0 && slide.fontes && slide.fontes.length) {
     slide.fontes.forEach((ref, refIdx) => {
-      todasRefs.push({ ref, altId: "slide-fonte", refIdx });
+      adicionarAoMapa(ref, "slide-fonte", refIdx, null, "");
     });
   }
 
+  const todasAgrupadas = Array.from(gruposMap.values());
+  const comprovadas = todasAgrupadas.filter((g) => g.ref.tipo !== "verificacao_manual");
+  const aConferir = todasAgrupadas.filter((g) => g.ref.tipo === "verificacao_manual");
+
   $("det-referencias").open = false;
-  $("resumo-det-referencias").textContent = todasRefs.length
-    ? `Referências e Biblioteca PUCPR (${todasRefs.length})`
+  $("resumo-det-referencias").textContent = todasAgrupadas.length
+    ? `Referências e Biblioteca PUCPR (${todasAgrupadas.length})`
     : "Referências e Biblioteca PUCPR (nenhuma)";
 
   const refEl = $("lista-referencias-slide");
-  if (!todasRefs.length) {
+  if (!todasAgrupadas.length) {
     refEl.innerHTML = `<p class="text-sm text-puc-apoio">Nenhuma referência externa vinculada a este slide.</p>`;
   } else {
-    refEl.innerHTML = todasRefs.map(({ ref, altId, refIdx }) => renderReferenciaItem(ref, altId, refIdx)).join("");
+    let htmlRefs = "";
+    if (comprovadas.length) {
+      htmlRefs += comprovadas.map(({ ref, altId, refIdx, usos }) => renderReferenciaItem(ref, altId, refIdx, usos)).join("");
+    }
+    if (aConferir.length) {
+      htmlRefs += `
+        <div class="pt-4 space-y-3">
+          <p class="text-xs font-semibold uppercase tracking-wide text-amber-800">A conferir pelo professor (${aConferir.length})</p>
+          <div class="space-y-3 divide-y divide-amber-200/70 rounded-xl border border-amber-200 bg-amber-50/50 p-3">
+            ${aConferir.map(({ ref, altId, refIdx, usos }) => renderReferenciaItem(ref, altId, refIdx, usos)).join("")}
+          </div>
+        </div>
+      `;
+    }
+    refEl.innerHTML = htmlRefs;
   }
 
   // Divulgação progressiva: 3) Alertas de acessibilidade (recolhida por padrão)
@@ -1671,7 +1828,18 @@ function getStatusBiblioteca(ref) {
   return ref.tipo === "plano_ensino" ? "plano_ensino" : "pendente_conferencia";
 }
 
-function renderReferenciaItem(ref, altId, refIdx) {
+window.irParaAlteracaoDoSlide = function (altId) {
+  const det = $("det-alteracoes");
+  if (det) det.open = true;
+  const card = document.getElementById(`alt-card-${altId}`);
+  if (card) {
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    card.classList.add("bg-puc-suave/60", "rounded-lg", "px-2");
+    setTimeout(() => card.classList.remove("bg-puc-suave/60", "rounded-lg", "px-2"), 1600);
+  }
+};
+
+function renderReferenciaItem(ref, altId, refIdx, usos = []) {
   const status = getStatusBiblioteca(ref);
   const urlBusca = montarUrlBibliotecaPucpr(ref);
   const tipoLabel = TIPO_FONTE_LABEL[ref.tipo] || ref.tipo;
@@ -1694,6 +1862,12 @@ function renderReferenciaItem(ref, altId, refIdx) {
   } else {
     acaoBibHtml = `<span class="text-puc-apoio font-medium">Busca manual necessária</span>`;
   }
+
+  const usosHtml = usos && usos.length
+    ? `<p class="text-xs text-puc-apoio">Usada em: ${usos.map((u) =>
+        `<button type="button" onclick="irParaAlteracaoDoSlide('${escapeAttr(u.altId)}')" class="text-puc-vinho font-semibold hover:underline">Alteração ${u.altNum} (${escapeHtml(u.altCat)})</button>`
+      ).join(", ")}</p>`
+    : "";
 
   const botoesHtml = status !== "plano_ensino" && altId !== "slide-fonte" ? `
     <div class="flex flex-wrap items-center gap-4 pt-1 text-sm">
@@ -1718,6 +1892,7 @@ function renderReferenciaItem(ref, altId, refIdx) {
         </div>
         ${acaoBibHtml}
       </div>
+      ${usosHtml}
       ${ref.trecho_evidencia ? `<p class="text-puc-apoio italic">"${renderTextoExpansivel(ref.trecho_evidencia)}"</p>` : ""}
       ${botoesHtml}
     </div>
@@ -1987,6 +2162,7 @@ function setupStep2() {
     btn.disabled = true;
     btn.textContent = "Dividindo…";
     try {
+      const temImgDiv = Boolean(slide.ilustracao_url || (slide.original?.imagens || []).some((i) => i.url));
       const res = await fetch("/api/slides/dividir", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1994,6 +2170,7 @@ function setupStep2() {
           titulo: ed.titulo,
           topicos: ed.topicos,
           notas: ed.notas,
+          tem_imagem: temImgDiv,
         }),
       });
       const data = await res.json();
@@ -2211,7 +2388,7 @@ function setupStep2() {
       return;
     }
 
-    const modais = ["modal-aquisicao", "modal-login", "modal-turma", "modal-status", "modal-apresentar"];
+    const modais = ["modal-aquisicao", "modal-login", "modal-perfil", "modal-turma", "modal-status", "modal-apresentar"];
     if (modais.some((id) => { const el = $(id); return el && !el.classList.contains("hidden"); })) {
       return;
     }
@@ -2256,17 +2433,18 @@ function renderStep3() {
     $("export-professor").value = state.professor.nome.replace(/^Prof\.?\s*/i, "");
   }
 
-  let aprovados = 0, originais = 0, descartados = 0, novos = 0;
+  let aprovados = 0, originais = 0, descartados = 0, pendentes = 0, novos = 0;
   deck.slides.forEach((s) => {
-    const dec = state.decisoes[slideKey(deck.deck_id, s.id)] || "aprovado";
+    const dec = state.decisoes[slideKey(deck.deck_id, s.id)] || "pendente";
     if (dec === "aprovado") aprovados++;
     else if (dec === "original") originais++;
     else if (dec === "descartado") descartados++;
+    else if (dec === "pendente") pendentes++;
     if (s.eh_novo && dec === "aprovado") novos++;
   });
 
   $("resumo-exportacao").textContent =
-    `Resumo: ${aprovados} aprovados · ${originais} originais mantidos · ${novos} novos slides · ${descartados} removidos`;
+    `Resumo: ${aprovados} aprovados · ${pendentes} pendentes · ${originais} originais mantidos · ${novos} novos slides · ${descartados} removidos`;
 
   // Item 5: Sem apresentação base, desabilita "Manter design original" com explicação clara
   const temBase = state.analise?.tem_arquivo_base !== false;
@@ -2290,12 +2468,110 @@ function renderStep3() {
     boxMulti.classList.toggle("hidden", state.analise.decks.length <= 1);
   }
 
+  renderIndiceReferenciasEtapa3(deck);
   atualizarCardsTema();
+}
+
+window.irParaSlideNaEtapa2 = function (deckId, slideId) {
+  goToStep(2);
+  window.irParaSlidePorId(deckId, slideId);
+};
+
+function renderIndiceReferenciasEtapa3(deck) {
+  const resumoEl = $("resumo-indice-referencias");
+  const listaEl = $("lista-indice-referencias");
+  if (!deck || !resumoEl || !listaEl) return;
+
+  const comprovadasMap = new Map();
+  const manuaisLista = [];
+
+  (deck.slides || []).forEach((slide, idx) => {
+    const k = slideKey(deck.deck_id, slide.id);
+    if ((state.decisoes[k] || "pendente") === "descartado") return;
+    const refs = [];
+    (slide.alteracoes || []).forEach((a) => (a.referencias || []).forEach((r) => refs.push(r)));
+    if (!refs.length && slide.fontes) slide.fontes.forEach((r) => refs.push(r));
+
+    refs.forEach((r) => {
+      const titulo = String(r.titulo || "").trim();
+      const url = String(r.url || "").trim();
+      if (!titulo) return;
+      if (r.tipo === "verificacao_manual") {
+        manuaisLista.push({ titulo, slideIdx: idx + 1, slideId: slide.id });
+        return;
+      }
+      const chave = `${titulo.toLowerCase()}|${url.toLowerCase()}`;
+      if (!comprovadasMap.has(chave)) {
+        comprovadasMap.set(chave, { titulo, url, tipo: r.tipo, slides: [] });
+      }
+      const item = comprovadasMap.get(chave);
+      if (!item.slides.some((s) => s.slideId === slide.id)) {
+        item.slides.push({ num: idx + 1, slideId: slide.id });
+      }
+    });
+  });
+
+  const comprovadas = Array.from(comprovadasMap.values());
+  resumoEl.textContent = comprovadas.length
+    ? `Índice de referências do deck (${comprovadas.length})`
+    : "Índice de referências do deck (nenhuma)";
+
+  if (!comprovadas.length && !manuaisLista.length) {
+    listaEl.innerHTML = `<p class="text-puc-apoio">Nenhuma referência vinculada aos slides ativos deste deck.</p>`;
+    return;
+  }
+
+  let html = "";
+  if (comprovadas.length) {
+    html += `<ul class="space-y-2 list-disc pl-5">` + comprovadas.map((item) => {
+      const linksSlides = item.slides.map((s) =>
+        `<button type="button" onclick="irParaSlideNaEtapa2('${escapeAttr(deck.deck_id)}', '${escapeAttr(s.slideId)}')" class="text-puc-vinho font-semibold hover:underline">Slide ${s.num}</button>`
+      ).join(", ");
+      const titHtml = item.url
+        ? `<a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer" class="text-puc-vinho font-semibold underline">${escapeHtml(item.titulo)}</a>`
+        : `<span class="font-semibold text-puc-tinta">${escapeHtml(item.titulo)}</span>`;
+      return `<li>${titHtml} <span class="text-xs text-puc-apoio">(${linksSlides})</span></li>`;
+    }).join("") + `</ul>`;
+  }
+  if (manuaisLista.length) {
+    html += `
+      <div class="rounded-xl border border-amber-200 bg-amber-50/60 p-3 space-y-1.5">
+        <p class="text-xs font-semibold text-amber-900">A conferir pelo professor (${manuaisLista.length})</p>
+        <ul class="space-y-1 text-xs text-amber-950">
+          ${manuaisLista.map((m) => `
+            <li>
+              <button type="button" onclick="irParaSlideNaEtapa2('${escapeAttr(deck.deck_id)}', '${escapeAttr(m.slideId)}')" class="text-puc-vinho font-semibold hover:underline">Slide ${m.slideIdx}</button>:
+              ${escapeHtml(m.titulo)}
+            </li>
+          `).join("")}
+        </ul>
+      </div>
+    `;
+  }
+  listaEl.innerHTML = html;
 }
 
 function atualizarCardsTema() {
   const opacidadeTemas = state.preservarDesign ? "opacity-45 pointer-events-none" : "";
   $("lista-temas").className = `grid grid-cols-1 sm:grid-cols-3 gap-4 transition ${opacidadeTemas}`;
+
+  // 3.5: Com "Manter design original" marcado e múltiplos decks, desabilita "consolidado" e seleciona ".zip"
+  const radioCons = $("radio-modo-consolidado");
+  const lblCons = $("label-modo-consolidado");
+  const descCons = $("desc-modo-consolidado");
+  if (radioCons && lblCons && descCons) {
+    const bloquearCons = Boolean(state.preservarDesign && state.analise?.decks?.length > 1);
+    radioCons.disabled = bloquearCons;
+    lblCons.classList.toggle("opacity-50", bloquearCons);
+    lblCons.classList.toggle("cursor-not-allowed", bloquearCons);
+    descCons.textContent = bloquearCons
+      ? 'Indisponível com "Manter design original" — use "Separado em .zip" para preservar cada deck.'
+      : "Tudo unido com slides divisores por aula";
+    if (bloquearCons && radioCons.checked) {
+      const radioZip = document.querySelector('input[name="modo-multiplos"][value="zip"]');
+      if (radioZip) radioZip.checked = true;
+    }
+  }
 
   document.querySelectorAll(".tema-card").forEach((card) => {
     const selected = card.dataset.tema === state.tema;
@@ -2310,7 +2586,8 @@ function atualizarCardsTema() {
 function buildSlidesExportacao(deck) {
   return deck.slides.map((s) => {
     const k = slideKey(deck.deck_id, s.id);
-    const dec = state.decisoes[k] || "aprovado";
+    const decRaw = state.decisoes[k] || "pendente";
+    const dec = decRaw === "pendente" ? (s.eh_novo || !s.original ? "descartado" : "original") : decRaw;
     const ed = state.edicoes[k];
     const f = state.fontesSlide[k] || { tituloPt: FONTE_TITULO_PADRAO, corpoPt: FONTE_CORPO_PADRAO };
     const usarOriginal = dec === "original" && s.original;
@@ -2322,6 +2599,7 @@ function buildSlidesExportacao(deck) {
       notas: usarOriginal ? s.original.notas : ed.notas,
       alteracoes: s.alteracoes || [],
       fontes: s.fontes || [],
+      alertas_acessibilidade: s.alertas_acessibilidade || [],
       ilustracao_url: s.ilustracao_url || null,
       ilustracao_alt: s.ilustracao_alt || null,
       imagens_originais: s.original ? (s.original.imagens || []) : [],
@@ -2331,8 +2609,18 @@ function buildSlidesExportacao(deck) {
   });
 }
 
-async function baixarArquivo(url, payload, nomeFallback) {
-  hideAlert();
+function contarSlidesPendentes(decks) {
+  let total = 0;
+  (decks || []).forEach((d) => {
+    (d.slides || []).forEach((s) => {
+      if ((state.decisoes[slideKey(d.deck_id, s.id)] || "pendente") === "pendente") total++;
+    });
+  });
+  return total;
+}
+
+async function baixarArquivo(url, payload, nomeFallback, { manterAviso = false } = {}) {
+  if (!manterAviso) hideAlert();
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -2377,6 +2665,14 @@ function setupStep3() {
 
     const multiDecks = state.analise.decks.length > 1;
     const modoSel = document.querySelector('input[name="modo-multiplos"]:checked')?.value || "atual";
+    const decksAlvo = multiDecks && (modoSel === "consolidado" || modoSel === "zip") ? state.analise.decks : [deck];
+    const qtdPendentes = contarSlidesPendentes(decksAlvo);
+    if (qtdPendentes > 0) {
+      showAlert(
+        `${qtdPendentes} ${qtdPendentes === 1 ? "slide ainda está pendente e será exportado" : "slides ainda estão pendentes e serão exportados"} sem as mudanças sugeridas.`,
+        "info"
+      );
+    }
 
     if (multiDecks && (modoSel === "consolidado" || modoSel === "zip")) {
       const nomeArq = modoSel === "zip" ? "apresentacoes_atualizadas.zip" : "apresentacao_consolidada.pptx";
@@ -2394,7 +2690,7 @@ function setupStep3() {
           nome_arquivo: d.nome_arquivo,
           slides: buildSlidesExportacao(d),
         })),
-      }, nomeArq);
+      }, nomeArq, { manterAviso: qtdPendentes > 0 });
       return;
     }
 
@@ -2409,7 +2705,7 @@ function setupStep3() {
       turma_codigo: $("export-turma").value.trim(),
       incluir_slide_referencias: $("chk-slide-referencias").checked,
       slides: buildSlidesExportacao(deck),
-    }, deck.nome_arquivo.replace(/\.(pptx|pdf)$/i, "") + "_atualizado.pptx");
+    }, deck.nome_arquivo.replace(/\.(pptx|pdf)$/i, "") + "_atualizado.pptx", { manterAviso: qtdPendentes > 0 });
   });
 
   const buildRelatorioPayload = (deck, formato) => ({
@@ -2417,6 +2713,7 @@ function setupStep3() {
     deck_id: deck.deck_id,
     nome_arquivo: deck.nome_arquivo,
     formato,
+    tema: state.tema || "academico_pucpr",
     score_acessibilidade_antes: deck.score_acessibilidade_antes,
     cobertura_plano: state.analise.cobertura_plano,
     slides: buildSlidesExportacao(deck),
@@ -2553,6 +2850,97 @@ function setupModais() {
     localStorage.removeItem("atualizaaula_token");
     $("badge-autosave").classList.add("hidden");
     atualizarUIAuth();
+  });
+
+  const modalPerfil = $("modal-perfil");
+  const abrirModalPerfil = () => {
+    if (!state.professor || !modalPerfil) return;
+    const isDemo = (state.professor.email || "").toLowerCase() === "prof.demo@pucpr.edu.br";
+    $("perfil-nome").value = state.professor.nome || "";
+    $("perfil-email").value = state.professor.email || "";
+    $("perfil-email").disabled = isDemo;
+    $("perfil-aviso-demo")?.classList.toggle("hidden", !isDemo);
+    $("perfil-senha-atual").value = "";
+    $("perfil-senha-nova").value = "";
+    $("perfil-senha-atual").disabled = isDemo;
+    $("perfil-senha-nova").disabled = isDemo;
+    const btnSenha = $("btn-salvar-perfil-senha");
+    if (btnSenha) btnSenha.disabled = isDemo;
+    $("perfil-dados-msg")?.classList.add("hidden");
+    $("perfil-senha-msg")?.classList.add("hidden");
+    modalPerfil.classList.remove("hidden");
+  };
+  $("header-prof-nome")?.addEventListener("click", abrirModalPerfil);
+  $("btn-fechar-modal-perfil")?.addEventListener("click", () => modalPerfil?.classList.add("hidden"));
+  modalPerfil?.addEventListener("click", (e) => {
+    if (e.target === modalPerfil) modalPerfil.classList.add("hidden");
+  });
+
+  $("form-perfil-dados")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msgEl = $("perfil-dados-msg");
+    msgEl.classList.add("hidden");
+    try {
+      const res = await fetch("/api/auth/perfil", {
+        method: "PUT",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          nome: $("perfil-nome").value.trim(),
+          email: $("perfil-email").value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Não foi possível atualizar o perfil.");
+      state.professor = data.professor;
+      atualizarUIAuth();
+      msgEl.textContent = "Dados do perfil atualizados.";
+      msgEl.className = "text-sm font-medium text-emerald-700";
+      msgEl.classList.remove("hidden");
+    } catch (err) {
+      msgEl.textContent = err.message;
+      msgEl.className = "text-sm font-medium text-red-700";
+      msgEl.classList.remove("hidden");
+    }
+  });
+
+  $("form-perfil-senha")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msgEl = $("perfil-senha-msg");
+    msgEl.classList.add("hidden");
+    try {
+      const res = await fetch("/api/auth/senha", {
+        method: "PUT",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          senha_atual: $("perfil-senha-atual").value,
+          nova_senha: $("perfil-senha-nova").value,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Não foi possível alterar a senha.");
+      $("perfil-senha-atual").value = "";
+      $("perfil-senha-nova").value = "";
+      msgEl.textContent = "Senha alterada com sucesso.";
+      msgEl.className = "text-sm font-medium text-emerald-700";
+      msgEl.classList.remove("hidden");
+    } catch (err) {
+      msgEl.textContent = err.message;
+      msgEl.className = "text-sm font-medium text-red-700";
+      msgEl.classList.remove("hidden");
+    }
+  });
+
+  $("btn-perfil-sair-todas")?.addEventListener("click", async () => {
+    await fetch("/api/auth/sair-todas", { method: "POST", headers: authHeaders() }).catch(() => {});
+    state.token = "";
+    state.professor = null;
+    state.turmas = [];
+    state.turmaAtivaId = null;
+    localStorage.removeItem("atualizaaula_token");
+    $("badge-autosave")?.classList.add("hidden");
+    modalPerfil?.classList.add("hidden");
+    atualizarUIAuth();
+    showAlert("Todas as sessões foram encerradas.", "info");
   });
 
   const modalTurma = $("modal-turma");
@@ -2840,7 +3228,7 @@ function setupControlesVisualizacaoSlide() {
 }
 
 function setupAcessibilidadeModaisETemas() {
-  const modalIds = ["modal-login", "modal-turma", "modal-status", "modal-aquisicao"];
+  const modalIds = ["modal-login", "modal-perfil", "modal-turma", "modal-status", "modal-aquisicao"];
   let ultimoFocoAntesModal = null;
 
   const observer = new MutationObserver((mutations) => {
@@ -2927,7 +3315,16 @@ function setupDropzonesUpload() {
     });
 
     dz.addEventListener("drop", (e) => {
-      const arquivos = Array.from(e.dataTransfer?.files || []).filter((f) => {
+      const todos = Array.from(e.dataTransfer?.files || []);
+      if (inputId === "input-decks") {
+        adicionarArquivosDecks(todos);
+        return;
+      }
+      if (inputId === "input-plano-arquivo") {
+        if (todos.length) definirArquivoPlano(todos[0]);
+        return;
+      }
+      const arquivos = todos.filter((f) => {
         const nome = (f.name || "").toLowerCase();
         return extensoesAceitas.some((ext) => nome.endsWith(ext));
       });
@@ -2967,7 +3364,7 @@ function atualizarBotoesDecisaoSlide() {
   const deck = currentDeck();
   const slide = currentSlide();
   if (!deck || !slide) return;
-  const dec = state.decisoes[slideKey(deck.deck_id, slide.id)] || "aprovado";
+  const dec = state.decisoes[slideKey(deck.deck_id, slide.id)] || "pendente";
 
   const btnAprovar = $("btn-decisao-aprovar");
   const btnOriginal = $("btn-decisao-original");

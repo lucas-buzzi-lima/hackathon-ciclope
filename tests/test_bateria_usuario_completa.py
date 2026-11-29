@@ -802,6 +802,7 @@ class TestBlindagemAcessibilidadeESegurancaInfra:
             fontes,
             urls_grounding={"https://owasp.org/top10": "OWASP"},
             urls_plano={"https://plano.pucpr.br"},
+            texto_plano="Plano de Ensino PUCPR https://plano.pucpr.br",
         )
         assert res[0].tipo == "web_verificada" and res[0].url == "https://owasp.org/top10"
         assert res[1].tipo == "verificacao_manual" and res[1].url is None
@@ -865,21 +866,21 @@ class TestBlindagemAcessibilidadeESegurancaInfra:
         assert r_big.status_code == 200
         assert capturado["len"] == 2000
 
-    def test_ilustrar_falha_ia_retorna_500_controlado_e_slug_seguro(self, monkeypatch):
-        monkeypatch.setattr(ia, "gerar_imagem", lambda *a, **kw: [])
+    def test_upload_imagem_bloqueia_path_traversal_em_sessao_e_slide_id(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (24, 24), color=(138, 21, 56)).save(buf, format="PNG")
         r = client.post(
-            "/api/ilustrar",
-            json={
-                "sessao_id": "../../evil",
-                "deck_id": "deck-1",
-                "slide_id": "../../s1",
-                "titulo": "Teste",
-                "topicos": ["A"],
-                "tema": "pucpr",
-            },
+            "/api/upload-imagem",
+            data={"sessao_id": "../../evil", "slide_id": "../../s1", "alt_text": "Teste seguro"},
+            files={"imagem": ("ok.png", buf.getvalue(), "image/png")},
         )
-        assert r.status_code == 500
-        assert "Falha ao gerar ilustração" in r.json()["detail"]
+        assert r.status_code == 200
+        url = r.json()["ilustracao_url"]
+        assert ".." not in url
+        assert url.startswith("/saida/sessoes/")
+        resolvido = ilustrador.resolver_caminho_ilustracao(url)
+        assert resolvido is not None
+        assert resolvido.resolve().is_relative_to((server.SAIDA_DIR / "sessoes").resolve())
 
     def test_banco_sqlite_nao_exposto_em_saida(self):
         """CRÍTICO: /saida não pode permitir download público de atualizaaula.db (senhas/tokens)."""

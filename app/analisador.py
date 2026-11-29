@@ -6,17 +6,19 @@ Toda chamada ao Gemini passa obrigatoriamente por `app/ia.py`.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import re
+import unicodedata
 import uuid
 from typing import Any, Callable
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlunparse
 
 from google.genai import types
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
-from app import ia
+from app import ia, link_checker
 from app.acessibilidade import auditar_deck
 from app.extrator import SlideExtraido, extrair_bibliografia_plano
 from app.verificador_layout import (
@@ -88,13 +90,20 @@ class _CuradoriaPlanoIASaida(BaseModel):
 
 
 def _normalizar_url(url: str | None) -> str:
+    """Normaliza URL: esquema/host minúsculos, sem 'www.', sem barra final e sem #fragmento."""
     if not url:
         return ""
     limpa = url.strip().rstrip(".,;)")
     try:
         parsed = urlparse(limpa)
-        if parsed.scheme in {"http", "https"} and parsed.netloc:
-            return limpa.rstrip("/")
+        scheme = (parsed.scheme or "").lower()
+        netloc = (parsed.netloc or "").lower()
+        if scheme not in {"http", "https"} or not netloc:
+            return ""
+        if netloc.startswith("www."):
+            netloc = netloc[4:]
+        path = (parsed.path or "").rstrip("/")
+        return urlunparse((scheme, netloc, path, "", parsed.query or "", ""))
     except Exception:
         pass
     return ""
@@ -109,8 +118,10 @@ def extrair_urls_texto(texto: str | None) -> set[str]:
 
 
 def extrair_fontes_grounding(resposta: Any) -> dict[str, str]:
-    """Extrai mapa {url_normalizada: titulo} dos grounding_chunks reais do Vertex AI."""
+    """Extrai mapa {url_normalizada: titulo} dos grounding_chunks reais do Vertex AI,
+    resolvendo em paralelo até 10 URIs de redirecionamento do Vertex AI Search."""
     fontes: dict[str, str] = {}
+    para_resolver: list[tuple[str, str]] = []
     for cand in getattr(resposta, "candidates", None) or []:
         meta = getattr(cand, "grounding_metadata", None)
         if not meta:
@@ -119,10 +130,29 @@ def extrair_fontes_grounding(resposta: Any) -> dict[str, str]:
             web = getattr(chunk, "web", None)
             if not web:
                 continue
-            uri = _normalizar_url(getattr(web, "uri", None))
+            raw_uri = (getattr(web, "uri", None) or "").strip()
+            uri = _normalizar_url(raw_uri)
             titulo = (getattr(web, "title", None) or "").strip()
             if uri:
                 fontes[uri] = titulo or uri
+                if "vertexaisearch.cloud.google.com/grounding-api-redirect" in raw_uri.lower():
+                    if len(para_resolver) < 10:
+                        para_resolver.append((raw_uri, titulo or uri))
+
+    if para_resolver:
+        def _resolver_um(par: tuple[str, str]) -> tuple[str | None, str]:
+            raw_u, tit = par
+            try:
+                final_u = link_checker.resolver_redirecionamento(raw_u, timeout=3.0)
+                return (_normalizar_url(final_u) if final_u else None), tit
+            except Exception:
+                return None, tit
+
+        with ThreadPoolExecutor(max_workers=min(5, len(para_resolver))) as pool:
+            for final_norm, tit in pool.map(_resolver_um, para_resolver):
+                if final_norm:
+                    fontes[final_norm] = tit
+
     return fontes
 
 
@@ -151,33 +181,76 @@ def _url_permitida(url_norm: str, urls_grounding: set[str], urls_plano: set[str]
     return url_norm in urls_grounding or url_norm in urls_plano
 
 
+def _normalizar_texto_plano(texto: str) -> str:
+    sem_acento = "".join(
+        ch for ch in unicodedata.normalize("NFD", (texto or "").lower()) if unicodedata.category(ch) != "Mn"
+    )
+    return re.sub(r"[^a-z0-9]+", " ", sem_acento).strip()
+
+
+def _obra_consta_no_plano(titulo: str, texto_plano: str | None) -> bool:
+    """Confirma se a obra citada como 'plano_ensino' realmente aparece no texto do Plano de Ensino."""
+    if not texto_plano or not texto_plano.strip():
+        return False
+    tit_strip = (titulo or "").strip()
+    if not tit_strip:
+        return False
+    if tit_strip.lower().startswith("plano de ensino"):
+        return True
+    tit_norm = _normalizar_texto_plano(tit_strip)
+    plano_norm = _normalizar_texto_plano(texto_plano)
+    if not tit_norm or not plano_norm:
+        return False
+    if len(tit_norm) >= 6 and tit_norm[:30].strip() in plano_norm:
+        return True
+    palavras = [p for p in tit_norm.split() if len(p) >= 4]
+    if len(palavras) < 2:
+        return tit_norm in plano_norm
+    hits = sum(1 for p in palavras if p in plano_norm)
+    return hits >= 2 and (hits / len(palavras)) >= 0.60
+
+
 def blindar_fontes(
     fontes: list[Fonte],
     urls_grounding: dict[str, str],
     urls_plano: set[str],
+    *,
+    texto_plano: str | None = None,
 ) -> list[Fonte]:
-    """Camada 2 (Whitelist): remove qualquer URL fabricada que não veio do grounding nem do plano."""
-    grounding_set = set(urls_grounding.keys())
+    """Camada 2 (Whitelist): remove qualquer URL fabricada e valida obras 'plano_ensino' no texto do plano."""
+    grounding_set = {_normalizar_url(u) or u for u in urls_grounding.keys()}
+    plano_set = {_normalizar_url(u) or u for u in urls_plano}
     blindadas: list[Fonte] = []
 
     for f in fontes:
         url_norm = _normalizar_url(f.url)
         url_busca = f.url_busca_biblioteca or gerar_url_busca_biblioteca(f.titulo)
         if f.tipo == "plano_ensino":
-            # Plano de ensino não precisa de URL externa; se tiver URL, valida também
-            url_valida = url_norm if _url_permitida(url_norm, grounding_set, urls_plano) else None
-            blindadas.append(
-                Fonte(
-                    titulo=f.titulo,
-                    url=url_valida,
-                    tipo="plano_ensino",
-                    trecho_evidencia=f.trecho_evidencia,
-                    status_biblioteca="plano_ensino",
-                    url_busca_biblioteca=url_busca,
+            if _obra_consta_no_plano(f.titulo, texto_plano):
+                url_valida = url_norm if _url_permitida(url_norm, grounding_set, plano_set) else None
+                blindadas.append(
+                    Fonte(
+                        titulo=f.titulo,
+                        url=url_valida,
+                        tipo="plano_ensino",
+                        trecho_evidencia=f.trecho_evidencia,
+                        status_biblioteca="plano_ensino",
+                        url_busca_biblioteca=url_busca,
+                    )
                 )
-            )
+            else:
+                blindadas.append(
+                    Fonte(
+                        titulo=f"{f.titulo} (não encontrada no Plano de Ensino)",
+                        url=None,
+                        tipo="verificacao_manual",
+                        trecho_evidencia=f.trecho_evidencia,
+                        status_biblioteca="pendente_conferencia",
+                        url_busca_biblioteca=url_busca,
+                    )
+                )
         elif f.tipo == "web_verificada":
-            if _url_permitida(url_norm, grounding_set, urls_plano):
+            if _url_permitida(url_norm, grounding_set, plano_set):
                 blindadas.append(
                     Fonte(
                         titulo=f.titulo or urls_grounding.get(url_norm, url_norm),
@@ -219,11 +292,13 @@ def blindar_alteracoes(
     alteracoes: list[AlteracaoSugerida],
     urls_grounding: dict[str, str],
     urls_plano: set[str],
+    *,
+    texto_plano: str | None = None,
 ) -> list[AlteracaoSugerida]:
     """Aplica whitelist nas referências de cada alteração e sinaliza abstenção quando necessário."""
     resultado: list[AlteracaoSugerida] = []
     for alt in alteracoes:
-        refs = blindar_fontes(alt.referencias, urls_grounding, urls_plano)
+        refs = blindar_fontes(alt.referencias, urls_grounding, urls_plano, texto_plano=texto_plano)
         tem_fonte_comprovada = any(r.tipo in {"web_verificada", "plano_ensino"} for r in refs)
         if alt.categoria in {"desatualizado", "alinhamento_plano"} and not tem_fonte_comprovada:
             verificada = False
@@ -480,6 +555,25 @@ def _status_valido(status_ia: str, tem_alertas_acess: bool, alteracoes: list[Alt
     return "ok"
 
 
+def _chamar_e_validar_json(
+    prompt: str,
+    schema_cls: type[BaseModel],
+    *,
+    usar_grounding: bool = True,
+) -> tuple[Any, dict[str, str]]:
+    """Chama Gemini e valida JSON contra `schema_cls`, tentando no máximo 1 nova chamada se vier JSON inválido."""
+    ultimo_erro: Exception | None = None
+    for tentativa in range(2):
+        texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
+        try:
+            return schema_cls.model_validate(_extrair_json(texto_resp)), urls_grounding
+        except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+            ultimo_erro = exc
+            logger.warning("Resposta JSON inválida da IA (tentativa %d/2): %s", tentativa + 1, exc)
+    assert ultimo_erro is not None
+    raise ultimo_erro
+
+
 def analisar_deck(
     nome_arquivo: str,
     slides_extraidos: list[SlideExtraido],
@@ -503,8 +597,13 @@ def analisar_deck(
             fim_n = i + len(lote)
             on_progress(f"Analisando slides {inicio_n}–{fim_n} de {len(slides_extraidos)} ({nome_arquivo})", i)
         prompt = _montar_prompt_lote(lote, alertas_mapa, plano_ensino)
-        texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
-        dados = _LoteIASaida.model_validate(_extrair_json(texto_resp))
+        lote_falhou_json = False
+        try:
+            dados, urls_grounding = _chamar_e_validar_json(prompt, _LoteIASaida, usar_grounding=usar_grounding)
+        except (json.JSONDecodeError, ValidationError, ValueError):
+            lote_falhou_json = True
+            dados = _LoteIASaida(resumo_parcial="", slides=[])
+            urls_grounding = {}
 
         if dados.resumo_parcial:
             resumos_lotes.append(dados.resumo_parcial)
@@ -524,6 +623,11 @@ def analisar_deck(
                     alertas_slide.append(
                         AlertaAcessibilidade(tipo="excesso_texto", severidade="media", mensagem=lay.mensagem)
                     )
+                justif_fallback = (
+                    "A IA não devolveu uma resposta válida para este lote; revise este slide manualmente."
+                    if lote_falhou_json
+                    else "Slide mantido sem alterações sugeridas pela IA."
+                )
                 slides_analisados.append(
                     SlideAnalise(
                         id=s.id,
@@ -532,7 +636,7 @@ def analisar_deck(
                         status_analise="acessibilidade" if alertas_slide else "ok",
                         original=original,
                         sugerido=original.model_copy(deep=True),
-                        justificativa="Slide mantido sem alterações sugeridas pela IA.",
+                        justificativa=justif_fallback,
                         alteracoes=[],
                         alertas_acessibilidade=alertas_slide,
                         fontes=[],
@@ -540,8 +644,12 @@ def analisar_deck(
                 )
                 continue
 
-            alts_blindadas = blindar_alteracoes(item_ia.alteracoes, urls_grounding, urls_plano)
-            fontes_blindadas = blindar_fontes(item_ia.fontes, urls_grounding, urls_plano)
+            alts_blindadas = blindar_alteracoes(
+                item_ia.alteracoes, urls_grounding, urls_plano, texto_plano=plano_ensino
+            )
+            fontes_blindadas = blindar_fontes(
+                item_ia.fontes, urls_grounding, urls_plano, texto_plano=plano_ensino
+            )
 
             imagens_sugeridas = []
             for img in original.imagens:
@@ -603,7 +711,7 @@ def auditar_cobertura_plano(
     *,
     usar_grounding: bool = True,
     escopo_analise: str = "plano_inteiro",
-) -> CoberturaPlano:
+) -> CoberturaPlano | None:
     """Cruza os decks com o Plano de Ensino (aula única ou plano inteiro), monta CoberturaPlano e sugere novos slides."""
     urls_plano = extrair_urls_texto(plano_ensino)
     resumo_decks = [
@@ -626,8 +734,15 @@ def auditar_cobertura_plano(
     ]
 
     prompt = _montar_prompt_curadoria_plano(resumo_decks, plano_ensino, escopo_analise=escopo_analise)
-    texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
-    dados = _CuradoriaPlanoIASaida.model_validate(_extrair_json(texto_resp))
+    try:
+        dados, urls_grounding = _chamar_e_validar_json(
+            prompt, _CuradoriaPlanoIASaida, usar_grounding=usar_grounding
+        )
+    except (json.JSONDecodeError, ValidationError, ValueError):
+        if decks:
+            aviso = "Aviso: a IA não devolveu uma resposta válida para a matriz de cobertura do Plano de Ensino; revise a cobertura manualmente."
+            decks[0].resumo_geral = f"{decks[0].resumo_geral} {aviso}".strip()
+        return None
 
     itens = list(dados.itens)
     deck_alvo = decks[0] if decks else None
@@ -637,7 +752,9 @@ def auditar_cobertura_plano(
         if deck_alvo is None:
             break
         novo_id = f"s-novo-{idx_novo}"
-        refs_blindadas = blindar_fontes(ns.referencias, urls_grounding, urls_plano)
+        refs_blindadas = blindar_fontes(
+            ns.referencias, urls_grounding, urls_plano, texto_plano=plano_ensino
+        )
         if not refs_blindadas:
             refs_blindadas = [
                 Fonte(
@@ -645,6 +762,7 @@ def auditar_cobertura_plano(
                     url=None,
                     tipo="plano_ensino",
                     trecho_evidencia=ns.topico,
+                    status_biblioteca="plano_ensino",
                 )
             ]
 
@@ -655,7 +773,7 @@ def auditar_cobertura_plano(
             para_o_que_muda=f"Novo slide: {ns.titulo}",
             motivo=ns.justificativa,
             referencias=refs_blindadas,
-            verificada=True,
+            verificada=any(r.tipo in {"web_verificada", "plano_ensino"} for r in refs_blindadas),
         )
 
         deck_alvo.slides.append(
@@ -969,8 +1087,14 @@ Responda EXCLUSIVAMENTE em JSON válido:
 
     if on_progress:
         on_progress("Gerando estrutura e conteúdo aprofundado com Gemini", 3, 10)
-    texto_resp, urls_grounding = _chamar_gemini_com_grounding(prompt, usar_grounding=usar_grounding)
-    dados = _DeckNovoIASaida.model_validate(_extrair_json(texto_resp))
+    try:
+        dados, urls_grounding = _chamar_e_validar_json(
+            prompt, _DeckNovoIASaida, usar_grounding=usar_grounding
+        )
+    except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+        raise RuntimeError(
+            "A IA não devolveu uma resposta válida para gerar a apresentação. Tente novamente em instantes."
+        ) from exc
 
     titulo_deck_limpo = extrair_titulo_tema_do_plano(
         tema_aula, plano_ensino, titulo_ia=dados.titulo_apresentacao, nome_materia=nome_materia
@@ -982,7 +1106,9 @@ Responda EXCLUSIVAMENTE em JSON válido:
     for idx, sg in enumerate(dados.slides, start=1):
         if on_progress:
             on_progress(f"Verificando layout e fontes do slide {idx} de {total_gerados}", idx, total_gerados)
-        refs = blindar_fontes(sg.referencias, urls_grounding, urls_plano)
+        refs = blindar_fontes(
+            sg.referencias, urls_grounding, urls_plano, texto_plano=plano_ensino
+        )
         # Valida título de cada slide: nunca pode ser igual ao prompt ou > 80 chars
         tit_slide_limpo = sg.titulo.strip()
         if _parece_prompt_ou_invalido(tit_slide_limpo, tema_aula):
