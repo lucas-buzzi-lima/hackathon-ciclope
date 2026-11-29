@@ -1,8 +1,309 @@
-"""Geração do Relatório de Curadoria em Markdown e HTML."""
+"""Geração do Relatório de Curadoria e Conformidade WCAG em Markdown e HTML."""
 
 from html import escape
 
+from app.cores_acessiveis import NIVEL_PADRAO, normalizar_nivel_wcag
 from app.gerador_pptx import _formatar_lista_slides_ref
+
+try:
+    from app.acessibilidade import CRITERIOS_WCAG as _CRITERIOS_EXT
+except Exception:
+    _CRITERIOS_EXT = None
+
+CRITERIOS_WCAG: list[dict[str, str]] = (
+    list(_CRITERIOS_EXT)
+    if _CRITERIOS_EXT
+    else [
+        {
+            "codigo": "1.1.1",
+            "nome": "Conteúdo não textual (alt-text em imagens)",
+            "nivel": "A",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "1.3.1",
+            "nome": "Informações e relações (títulos e listas reais)",
+            "nivel": "A",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "1.3.2",
+            "nome": "Sequência com significado (ordem de leitura no spTree)",
+            "nivel": "A",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "1.4.1",
+            "nome": "Uso de cor (não depender apenas da cor para transmitir sentido)",
+            "nivel": "A",
+            "verificacao": "manual",
+            "checklist": "Conferir se gráficos, tabelas e destaques não dependem apenas de cor para diferenciar categorias.",
+        },
+        {
+            "codigo": "2.1.1",
+            "nome": "Teclado (navegação interativa de formulários/controles)",
+            "nivel": "A",
+            "verificacao": "nao_se_aplica",
+            "checklist": "",
+        },
+        {
+            "codigo": "2.4.2",
+            "nome": "Página com título (todos os slides com placeholder de título)",
+            "nivel": "A",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "2.4.4",
+            "nome": "Finalidade do link (hyperlinks com texto descritivo)",
+            "nivel": "A",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "3.1.1",
+            "nome": "Idioma da página (lang='pt-BR' e metadados do arquivo)",
+            "nivel": "A",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "1.4.3",
+            "nome": "Contraste mínimo (4,5:1 texto normal / 3:1 texto grande)",
+            "nivel": "AA",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "1.4.4",
+            "nome": "Redimensionamento / legibilidade de texto (fonte mínima >= 18pt)",
+            "nivel": "AA",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "1.4.5",
+            "nome": "Imagens de texto (evitar texto embutido em imagens)",
+            "nivel": "AA",
+            "verificacao": "manual",
+            "checklist": "Verificar se diagramas e capturas de tela com texto possuem transcrição ou descrição completa no alt-text/notas.",
+        },
+        {
+            "codigo": "1.4.12",
+            "nome": "Espaçamento de texto (entrelinha e espaço entre parágrafos)",
+            "nivel": "AA",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "3.1.2",
+            "nome": "Idioma de partes (termos estrangeiros)",
+            "nivel": "AA",
+            "verificacao": "manual",
+            "checklist": "Sinalizar ou contextualizar expressões longas em outro idioma (ex.: citações em inglês) durante a exposição.",
+        },
+        {
+            "codigo": "1.4.6",
+            "nome": "Contraste aprimorado (7:1 texto normal / 4,5:1 texto grande)",
+            "nivel": "AAA",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "1.4.8",
+            "nome": "Apresentação visual (alinhamento à esquerda, <=80 chars/linha, densidade)",
+            "nivel": "AAA",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "2.4.10",
+            "nome": "Cabeçalhos de seção (slides divisores e seções nativas)",
+            "nivel": "AAA",
+            "verificacao": "automatico",
+            "checklist": "",
+        },
+        {
+            "codigo": "3.1.5",
+            "nome": "Nível de leitura (linguagem clara e objetiva)",
+            "nivel": "AAA",
+            "verificacao": "manual",
+            "checklist": "Revisar se siglas, jargões técnicos e fórmulas têm explicação clara para o perfil da turma.",
+        },
+    ]
+)
+
+_ORDEM_NIVEIS = {"A": 1, "AA": 2, "AAA": 3}
+
+_MAPA_TIPO_ALERTA_CRITERIOS: dict[str, list[str]] = {
+    "sem_alt_text": ["1.1.1"],
+    "contraste": ["1.4.3", "1.4.6"],
+    "fonte_pequena": ["1.4.4"],
+    "sem_titulo": ["2.4.2"],
+    "excesso_texto": ["1.4.8"],
+    "visual": ["1.4.1"],
+}
+
+
+def _normalizar_dados_relatorio(dados: dict) -> dict:
+    """Aceita tanto o dicionário direto de relatório quanto um JSON de análise (`resposta_exemplo.json`)."""
+    if "slides" in dados or "decks" not in dados:
+        return dados
+
+    decks = dados.get("decks") or []
+    deck0 = decks[0] if decks else {}
+    slides_norm: list[dict] = []
+    alertas_extraidos: list[dict] = []
+
+    for sl in deck0.get("slides") or []:
+        if not isinstance(sl, dict):
+            continue
+        sug = sl.get("sugerido") or {}
+        orig = sl.get("original") or {}
+        titulo_sl = str(sl.get("titulo") or sug.get("titulo") or orig.get("titulo") or "Slide")
+        alertas_sl = sl.get("alertas_acessibilidade") or []
+        for al in alertas_sl:
+            if isinstance(al, dict):
+                al_copia = dict(al)
+                al_copia.setdefault("slide", titulo_sl)
+                alertas_extraidos.append(al_copia)
+            elif al:
+                alertas_extraidos.append({"mensagem": str(al), "slide": titulo_sl})
+        slides_norm.append(
+            {
+                "titulo": titulo_sl,
+                "decisao": sl.get("decisao") or "aprovado",
+                "alteracoes": sl.get("alteracoes") or [],
+                "referencias": sl.get("fontes") or sl.get("referencias") or [],
+                "alertas_acessibilidade": alertas_sl,
+            }
+        )
+
+    return {
+        "titulo": str(dados.get("titulo") or f"Relatório de Curadoria — {deck0.get('nome_arquivo') or 'Lúmen'}"),
+        "tema": str(dados.get("tema") or "academico_pucpr"),
+        "nivel_wcag": str(dados.get("nivel_wcag") or NIVEL_PADRAO),
+        "matriz_cobertura": dados.get("matriz_cobertura") or dados.get("cobertura_plano") or {},
+        "slides": slides_norm,
+        "alertas_acessibilidade": dados.get("alertas_acessibilidade") or alertas_extraidos,
+        "solicitacoes_aquisicao": dados.get("solicitacoes_aquisicao") or [],
+    }
+
+
+def _coletar_alertas_por_criterio(dados: dict) -> dict[str, list[str]]:
+    """Agrupa alertas recebidos por código de critério WCAG (aceitando campo `criterio`, `tipo` ou texto)."""
+    por_criterio: dict[str, list[str]] = {}
+
+    def _registrar(cod: str, msg: str) -> None:
+        if not cod:
+            return
+        lista = por_criterio.setdefault(cod.strip(), [])
+        if msg and msg not in lista:
+            lista.append(msg)
+
+    todos_alertas: list = list(dados.get("alertas_acessibilidade") or [])
+    for sl in dados.get("slides") or []:
+        if isinstance(sl, dict):
+            for al in sl.get("alertas_acessibilidade") or []:
+                todos_alertas.append(al)
+
+    for al in todos_alertas:
+        if isinstance(al, dict):
+            msg = str(al.get("mensagem") or al.get("descricao") or al.get("tipo") or "").strip()
+            crit = str(al.get("criterio") or "").strip()
+            if crit:
+                _registrar(crit, msg)
+                continue
+            tipo = str(al.get("tipo") or "").strip().lower()
+            for c in _MAPA_TIPO_ALERTA_CRITERIOS.get(tipo, []):
+                _registrar(c, msg)
+        elif isinstance(al, str) and al.strip():
+            txt = al.strip()
+            low = txt.lower()
+            if "contraste" in low:
+                _registrar("1.4.3", txt)
+                _registrar("1.4.6", txt)
+            if "alt-text" in low or "texto alternativo" in low:
+                _registrar("1.1.1", txt)
+            if "fonte" in low and ("pequena" in low or "18pt" in low or "14pt" in low):
+                _registrar("1.4.4", txt)
+            if "sem título" in low or "sem titulo" in low:
+                _registrar("2.4.2", txt)
+            if "denso" in low or "excesso" in low or "palavras" in low:
+                _registrar("1.4.8", txt)
+
+    return por_criterio
+
+
+def montar_tabela_conformidade_wcag(
+    dados: dict,
+    *,
+    nivel_wcag: str | None = None,
+) -> tuple[str, list[dict[str, str]], list[dict[str, str]], str]:
+    """Monta a tabela de conformidade WCAG a partir de CRITERIOS_WCAG + alertas recebidos.
+
+    Retorna: (nivel_normalizado, linhas_tabela, checklist_manual, frase_honesta).
+    """
+    nivel = normalizar_nivel_wcag(nivel_wcag or dados.get("nivel_wcag"))
+    max_ord = _ORDEM_NIVEIS[nivel]
+    alertas_por_crit = _coletar_alertas_por_criterio(dados)
+
+    linhas: list[dict[str, str]] = []
+    checklist: list[dict[str, str]] = []
+    tem_nao_atende_auto = False
+
+    for crit in CRITERIOS_WCAG:
+        c_nivel = str(crit.get("nivel") or "A").strip().upper()
+        if _ORDEM_NIVEIS.get(c_nivel, 1) > max_ord:
+            continue
+
+        codigo = str(crit.get("codigo") or "").strip()
+        nome = str(crit.get("nome") or "").strip()
+        verif = str(crit.get("verificacao") or "automatico").strip().lower()
+        dica = str(crit.get("checklist") or "").strip()
+        msgs_alerta = alertas_por_crit.get(codigo) or []
+
+        if verif == "nao_se_aplica":
+            status = "Não se aplica"
+            detalhe = "Critério não aplicável a slides estáticos."
+        elif msgs_alerta:
+            status = "Não atende"
+            detalhe = "; ".join(msgs_alerta[:3])
+            if verif == "automatico":
+                tem_nao_atende_auto = True
+        elif verif == "manual":
+            status = "Verificar manualmente"
+            detalhe = dica or "Requer conferência manual do professor."
+            checklist.append({"codigo": codigo, "nome": nome, "orientacao": detalhe})
+        else:
+            status = "Atende"
+            detalhe = "Nenhum alerta detectado na verificação automática."
+
+        linhas.append(
+            {
+                "codigo": codigo,
+                "nome": nome,
+                "nivel": c_nivel,
+                "status": status,
+                "detalhe": detalhe,
+            }
+        )
+
+    if not tem_nao_atende_auto:
+        frase = (
+            f"Este material atende aos critérios verificáveis automaticamente para o nível {nivel}. "
+            "Critérios marcados como 'Verificar manualmente' exigem conferência do professor."
+        )
+    else:
+        frase = (
+            f"Foram identificados alertas em critérios verificáveis automaticamente para o nível {nivel}. "
+            f"Após aplicar as correções sugeridas na exportação, o material atende aos critérios verificáveis automaticamente para o nível {nivel}."
+        )
+
+    return nivel, linhas, checklist, frase
 
 
 def _escapar_celula_md(texto: str) -> str:
@@ -107,6 +408,7 @@ def _formatar_referencias_md(referencias: list, indent: str = "  ") -> list[str]
 
 def gerar_relatorio_markdown(dados: dict) -> str:
     """Gera o Relatório de Curadoria completo em formato Markdown."""
+    dados = _normalizar_dados_relatorio(dados)
     titulo = str(dados.get("titulo") or "Relatório de Curadoria — Lúmen")
     tema = str(dados.get("tema") or "academico_pucpr")
     matriz = dados.get("matriz_cobertura") or {}
@@ -114,6 +416,7 @@ def gerar_relatorio_markdown(dados: dict) -> str:
     itens_matriz = matriz.get("itens") or []
     slides = dados.get("slides") or []
     alertas = dados.get("alertas_acessibilidade") or []
+    nivel_wcag, linhas_wcag, checklist_manual, frase_honesta = montar_tabela_conformidade_wcag(dados)
 
     linhas = [
         f"# {titulo}",
@@ -198,10 +501,32 @@ def gerar_relatorio_markdown(dados: dict) -> str:
     else:
         linhas.append("- Nenhuma pendência de verificação manual.")
 
+    linhas.extend(["", f"## Conformidade WCAG 2.1 (Nível {nivel_wcag})", "", frase_honesta, ""])
+    linhas.append("| Critério | Descrição | Nível | Status | Detalhe |")
+    linhas.append("|---|---|---|---|---|")
+    for row in linhas_wcag:
+        linhas.append(
+            f"| {_escapar_celula_md(row['codigo'])} "
+            f"| {_escapar_celula_md(row['nome'])} "
+            f"| {_escapar_celula_md(row['nivel'])} "
+            f"| **{_escapar_celula_md(row['status'])}** "
+            f"| {_escapar_celula_md(row['detalhe'])} |"
+        )
+
+    linhas.extend(["", "### Checklist manual para o professor", ""])
+    if checklist_manual:
+        for item_c in checklist_manual:
+            linhas.append(f"- [ ] **{item_c['codigo']} — {item_c['nome']}:** {item_c['orientacao']}")
+    else:
+        linhas.append("- Nenhum item manual adicional para este nível.")
+
     linhas.extend(["", "## Alertas de Acessibilidade", ""])
     if alertas:
         for alerta in alertas:
-            linhas.append(f"- {alerta}")
+            if isinstance(alerta, dict):
+                linhas.append(f"- {alerta.get('mensagem') or alerta}")
+            else:
+                linhas.append(f"- {alerta}")
     else:
         linhas.append("- Nenhum alerta pendente.")
 
@@ -252,6 +577,7 @@ def _render_refs_html(refs: list) -> str:
 
 def gerar_relatorio_html(dados: dict) -> str:
     """Gera o Relatório de Curadoria completo em HTML autocontido."""
+    dados = _normalizar_dados_relatorio(dados)
     titulo = escape(str(dados.get("titulo") or "Relatório de Curadoria — Lúmen"))
     tema = escape(str(dados.get("tema") or "academico_pucpr"))
     matriz = dados.get("matriz_cobertura") or {}
@@ -259,6 +585,7 @@ def gerar_relatorio_html(dados: dict) -> str:
     itens_matriz = matriz.get("itens") or []
     slides = dados.get("slides") or []
     alertas = dados.get("alertas_acessibilidade") or []
+    nivel_wcag, linhas_wcag, checklist_manual, frase_honesta = montar_tabela_conformidade_wcag(dados)
 
     linhas_matriz = ""
     for item in itens_matriz:
@@ -346,7 +673,24 @@ def gerar_relatorio_html(dados: dict) -> str:
         for p in pendencias
     ) or "<li>Nenhuma pendência de verificação manual.</li>"
 
-    itens_alertas = "".join(f"<li>{escape(str(a))}</li>" for a in alertas) or "<li>Nenhum alerta pendente.</li>"
+    itens_alertas = "".join(
+        f"<li>{escape(str(a.get('mensagem') if isinstance(a, dict) else a))}</li>" for a in alertas
+    ) or "<li>Nenhum alerta pendente.</li>"
+
+    linhas_wcag_html = "".join(
+        "<tr>"
+        f"<td><code>{escape(row['codigo'])}</code></td>"
+        f"<td>{escape(row['nome'])}</td>"
+        f"<td>{escape(row['nivel'])}</td>"
+        f"<td><strong>{escape(row['status'])}</strong></td>"
+        f"<td>{escape(row['detalhe'])}</td>"
+        "</tr>"
+        for row in linhas_wcag
+    )
+    itens_checklist_html = "".join(
+        f"<li><strong>{escape(c['codigo'])} — {escape(c['nome'])}:</strong> {escape(c['orientacao'])}</li>"
+        for c in checklist_manual
+    ) or "<li>Nenhum item manual adicional para este nível.</li>"
 
     solicitacoes = dados.get("solicitacoes_aquisicao") or []
     secao_aquisicao = ""
@@ -393,6 +737,14 @@ def gerar_relatorio_html(dados: dict) -> str:
   <ul>{itens_indice}</ul>
   <h2>Pendências de verificação manual</h2>
   <ul>{itens_pendencias}</ul>
+  <h2>Conformidade WCAG 2.1 (Nível {escape(nivel_wcag)})</h2>
+  <p>{escape(frase_honesta)}</p>
+  <table>
+    <thead><tr><th>Critério</th><th>Descrição</th><th>Nível</th><th>Status</th><th>Detalhe</th></tr></thead>
+    <tbody>{linhas_wcag_html}</tbody>
+  </table>
+  <h3>Checklist manual para o professor</h3>
+  <ul>{itens_checklist_html}</ul>
   <h2>Alertas de Acessibilidade</h2>
   <ul>{itens_alertas}</ul>
   {secao_aquisicao}

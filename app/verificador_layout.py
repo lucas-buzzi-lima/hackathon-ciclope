@@ -10,6 +10,8 @@ import math
 import re
 from dataclasses import dataclass
 
+from app.cores_acessiveis import obter_perfil_wcag
+
 # Dimensões úteis das caixas no slide 16:9 (13.333 x 7.5 in), já descontando padding interno
 LARGURA_TITULO_IN = 10.2
 ALTURA_TITULO_IN = 1.1
@@ -183,21 +185,25 @@ def verificar_transbordo_slide(
     tamanho_titulo_pt: int = 36,
     tamanho_corpo_pt: int = 24,
     tem_imagem: bool = False,
+    nivel_wcag: str | None = None,
 ) -> ResultadoLayout:
     """Verifica se título e tópicos cabem na caixa do slide, sugerindo redução de fonte ou divisão."""
+    perfil = obter_perfil_wcag(nivel_wcag) if nivel_wcag is not None else None
+    piso_fonte = perfil.fonte_corpo_min_pt if perfil is not None else FONTE_MINIMA_ABSOLUTA
     largura_corpo = LARGURA_CORPO_COM_IMG_IN if tem_imagem else LARGURA_CORPO_SEM_IMG_IN
-    aviso_pequena = tamanho_corpo_pt < FONTE_MINIMA_ABSOLUTA or tamanho_titulo_pt < FONTE_MINIMA_ABSOLUTA
+    aviso_pequena = tamanho_corpo_pt < piso_fonte or tamanho_titulo_pt < FONTE_MINIMA_ABSOLUTA
 
     # Checa título usando a mesma lógica de ajuste (até 2 linhas com redução até 26pt nunca exige dividir o corpo!)
     _, tam_tit_ef, linhas_tit, _ = ajustar_titulo_para_area(titulo or "", LARGURA_TITULO_IN, tamanho_titulo_pt)
     tit_transborda_v = linhas_tit > 2
 
     # Checa corpo
-    itens = [t.strip() for t in (topicos or []) if t and t.strip()]
+    itens = [t.rstrip() for t in (topicos or []) if t and t.strip()]
+    excede_topicos_perfil = perfil is not None and len(itens) > perfil.max_topicos_slide
     transborda_h, transborda_v, _ = _medir_corpo(itens, tamanho_corpo_pt, largura_corpo)
     transborda_v = transborda_v or tit_transborda_v
 
-    if not transborda_h and not transborda_v:
+    if not transborda_h and not transborda_v and not excede_topicos_perfil:
         msg = "Pode ficar ilegível em projeção (abaixo de 18pt)." if aviso_pequena else "Texto cabe na caixa."
         return ResultadoLayout(
             transborda=False,
@@ -209,9 +215,23 @@ def verificar_transbordo_slide(
             mensagem=msg,
         )
 
-    # Tenta reduzir a fonte do corpo até o mínimo recomendado (18pt)
+    if excede_topicos_perfil and perfil is not None:
+        return ResultadoLayout(
+            transborda=True,
+            transborda_horizontal=transborda_h,
+            transborda_vertical=transborda_v,
+            fonte_corpo_sugerida_pt=max(piso_fonte, tamanho_corpo_pt),
+            sugerir_dividir=True,
+            aviso_fonte_pequena=aviso_pequena,
+            mensagem=(
+                f"Slide com {len(itens)} tópicos excede o limite do perfil WCAG {perfil.nivel} "
+                f"({perfil.max_topicos_slide} tópicos) — sugerimos dividir em mais slides."
+            ),
+        )
+
+    # Tenta reduzir a fonte do corpo até o mínimo recomendado (piso_fonte)
     fonte_cabivel: int | None = None
-    for cand_pt in range(min(tamanho_corpo_pt - 1, 28), FONTE_MINIMA_ABSOLUTA - 1, -1):
+    for cand_pt in range(min(tamanho_corpo_pt - 1, 28), piso_fonte - 1, -1):
         h_c, v_c, _ = _medir_corpo(itens, cand_pt, largura_corpo)
         if not h_c and not v_c and not tit_transborda_v:
             fonte_cabivel = cand_pt
@@ -232,10 +252,10 @@ def verificar_transbordo_slide(
         transborda=True,
         transborda_horizontal=transborda_h,
         transborda_vertical=transborda_v,
-        fonte_corpo_sugerida_pt=FONTE_MINIMA_ABSOLUTA,
+        fonte_corpo_sugerida_pt=piso_fonte,
         sugerir_dividir=True,
         aviso_fonte_pequena=aviso_pequena,
-        mensagem="Texto não cabe na caixa mesmo em 18pt — sugerimos dividir em 2 slides ou resumir.",
+        mensagem=f"Texto não cabe na caixa mesmo em {piso_fonte}pt — sugerimos dividir em 2 slides ou resumir.",
     )
 
 
@@ -247,7 +267,7 @@ def calcular_fonte_recomendada_slide(
 ) -> tuple[int, int]:
     """Calcula automaticamente (titulo_pt, corpo_pt) recomendados que cabem sem transbordar."""
     largura_corpo = LARGURA_CORPO_COM_IMG_IN if tem_imagem else LARGURA_CORPO_SEM_IMG_IN
-    itens = [t.strip() for t in (topicos or []) if t and t.strip()]
+    itens = [t.rstrip() for t in (topicos or []) if t and t.strip()]
 
     # Título: tenta 40pt -> 36pt -> 32pt
     titulo_pt = 36
@@ -277,7 +297,7 @@ def dividir_topicos_para_caixa(
     tamanho_pt: int,
 ) -> tuple[list[str], list[str]]:
     """Separa os tópicos que cabem na caixa e os excedentes, evitando sobrar 1 item isolado."""
-    itens = [t.strip() for t in (topicos or []) if t and t.strip()]
+    itens = [t.rstrip() for t in (topicos or []) if t and t.strip()]
     if not itens:
         return [], []
 
@@ -316,32 +336,44 @@ def dividir_topicos_equilibrado(
     *,
     min_pt: int = FONTE_MINIMA_ABSOLUTA,
     priorizar_divisao: bool = True,
+    max_topicos: int | None = None,
+    nivel_wcag: str | None = None,
 ) -> tuple[list[list[str]], int]:
     """Divide uma lista de tópicos em blocos equilibrados que cabem na caixa.
 
-    - Primeiro verifica se todo o conteúdo cabe no tamanho recomendado (`tamanho_pt`).
+    - Quando `max_topicos` ou `nivel_wcag` é informado, divide automaticamente para que
+      nenhum slide ultrapasse o limite de tópicos do perfil WCAG.
+    - Primeiro verifica se todo o conteúdo cabe no tamanho recomendado (`tamanho_pt`) e
+      respeita `max_topicos`.
     - Se não couber e houver >= 4 itens (evitando slide com 1 item isolado), divide
       automaticamente de forma equilibrada (ex.: 6 -> 3+3, 5 -> 3+2, 4 -> 2+2) mantendo
       a fonte recomendada (ou a maior possível >= min_pt).
-    - Se houver <= 3 itens (onde dividir criaria slide com 1 item), reduz levemente a
-      fonte até `min_pt` para caber em 1 slide.
     - Quebra apenas entre itens inteiros, nunca no meio de uma frase.
     Retorna: (lista_de_blocos, fonte_efetiva_pt).
     """
-    itens = [t.strip() for t in (topicos or []) if t and t.strip()]
+    if nivel_wcag is not None:
+        perfil = obter_perfil_wcag(nivel_wcag)
+        if max_topicos is None:
+            max_topicos = perfil.max_topicos_slide
+        min_pt = max(min_pt, perfil.fonte_corpo_min_pt)
+        tamanho_pt = max(tamanho_pt, min_pt)
+
+    itens = [t.rstrip() for t in (topicos or []) if t and t.strip()]
     if not itens:
         return [[]], tamanho_pt
 
     larg = max(2.5, largura_in)
     alt = max(1.2, altura_in)
 
-    # 1) Cabe inteiro na fonte recomendada?
+    limite_excedido = max_topicos is not None and max_topicos > 0 and len(itens) > max_topicos
+
+    # 1) Cabe inteiro na fonte recomendada e respeita o limite de tópicos do perfil?
     _, _, alt_total = _medir_corpo(itens, tamanho_pt, larg)
-    if alt_total <= alt:
+    if alt_total <= alt and not limite_excedido:
         return [itens], tamanho_pt
 
-    # 2) Se há <= 3 itens (dividir deixaria um slide com 1 item isolado), tenta reduzir fonte até min_pt
-    if len(itens) <= 3 or not priorizar_divisao:
+    # 2) Se há <= 3 itens (e não excede limite de tópicos), tenta reduzir fonte até min_pt
+    if (len(itens) <= 3 or not priorizar_divisao) and not limite_excedido:
         for cand in range(tamanho_pt - 1, min_pt - 1, -1):
             _, _, a_cand = _medir_corpo(itens, cand, larg)
             if a_cand <= alt:
@@ -349,9 +381,12 @@ def dividir_topicos_equilibrado(
         if len(itens) <= 2:
             return [itens], min_pt
 
-    # 3) Divide em k partes equilibradas (k = 2, 3, 4), mantendo cada parte com >= 2 itens sempre que possível
-    for k in (2, 3, 4):
-        if len(itens) < k * 2:
+    # 3) Divide em k partes equilibradas respeitando max_topicos (quando definido)
+    k_min = math.ceil(len(itens) / max_topicos) if limite_excedido and max_topicos else 2
+    for k in range(max(2, k_min), max(5, k_min + 3)):
+        if len(itens) < k:
+            break
+        if not limite_excedido and len(itens) < k * 2:
             continue
         base_sz = len(itens) // k
         extra = len(itens) % k
@@ -366,19 +401,21 @@ def dividir_topicos_equilibrado(
             if all(_medir_corpo(p, cand_pt, larg)[2] <= alt for p in partes):
                 return partes, cand_pt
 
-    # 4) Se não coube nem em partes com >= 2 itens, tenta reduzir fonte para 1 slide antes do fallback
-    for cand in range(tamanho_pt - 1, min_pt - 1, -1):
-        _, _, a_cand = _medir_corpo(itens, cand, larg)
-        if a_cand <= alt:
-            return [itens], cand
+    # 4) Se não coube nem em partes com >= 2 itens e não há limite de tópicos, tenta reduzir fonte para 1 slide
+    if not limite_excedido:
+        for cand in range(tamanho_pt - 1, min_pt - 1, -1):
+            _, _, a_cand = _medir_corpo(itens, cand, larg)
+            if a_cand <= alt:
+                return [itens], cand
 
-    # Fallback: corte progressivo garantindo progresso
+    # Fallback: corte progressivo garantindo progresso e limite de tópicos
     blocos: list[list[str]] = []
     restante = list(itens)
-    while restante and len(blocos) < 4:
-        c, s = dividir_topicos_para_caixa(restante, larg, alt, min_pt)
+    while restante and len(blocos) < 6:
+        fatia = restante[:max_topicos] if (max_topicos and max_topicos > 0) else restante
+        c, s = dividir_topicos_para_caixa(fatia, larg, alt, min_pt)
         blocos.append(c)
-        restante = s
+        restante = s + (restante[len(fatia) :] if len(fatia) < len(restante) else [])
     if restante and blocos:
         blocos[-1].extend(restante)
     return blocos, min_pt

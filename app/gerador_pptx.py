@@ -6,22 +6,27 @@ from io import BytesIO
 from pathlib import Path
 import re
 import unicodedata
+import uuid
 
 import pymupdf
 from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE, MSO_SHAPE_TYPE, PP_PLACEHOLDER
-from pptx.enum.text import MSO_AUTO_SIZE
+from pptx.enum.text import MSO_AUTO_SIZE, PP_ALIGN
+from pptx.oxml import parse_xml
+from pptx.oxml.ns import nsdecls, qn
 from pptx.util import Inches, Pt
 
 from app.acessibilidade import razao_contraste
-from app.temas import TEMA_PADRAO, TemaSlide, obter_tema
+from app.cores_acessiveis import NIVEL_PADRAO, PerfilWCAG, obter_perfil_wcag
+from app.temas import TEMA_PADRAO, TemaSlide, cor_card_tema, obter_tema
 from app.verificador_layout import (
     ALTURA_CORPO_IN,
     FONTE_MINIMA_ABSOLUTA,
     LARGURA_CORPO_COM_IMG_IN,
     LARGURA_CORPO_SEM_IMG_IN,
+    _largura_media_char_in,
     ajustar_titulo_para_area,
     dividir_topicos_equilibrado,
     dividir_topicos_para_caixa,
@@ -36,6 +41,160 @@ LOGO_DIR = BASE_DIR / "logo"
 
 SLIDE_LARGURA = Inches(13.333)
 SLIDE_ALTURA = Inches(7.5)
+
+_DECORATIVE_EXT_URI = "{C183D7F6-B498-43B3-948B-1728B52AA6E4}"
+_DECORATIVE_NS = "http://schemas.microsoft.com/office/drawing/2017/decorative"
+_SECTION_EXT_URI = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}"
+_P14_NS = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+
+
+def _marcar_decorativo(shape) -> None:
+    """Marca uma forma/imagem como decorativa (OOXML Microsoft Accessibility Checker).
+
+    Insere <a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}">
+    <adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/>
+    </a:ext> dentro de <p:cNvPr><a:extLst> e mantém descr vazio.
+    """
+    el = shape._element
+    c_nv_pr = el.find(".//" + qn("p:cNvPr"))
+    if c_nv_pr is None:
+        return
+    c_nv_pr.set("descr", "")
+    ext_lst = c_nv_pr.find(qn("a:extLst"))
+    if ext_lst is None:
+        ext_lst = parse_xml(f"<a:extLst {nsdecls('a')}/>")
+        c_nv_pr.append(ext_lst)
+    for ext in ext_lst.findall(qn("a:ext")):
+        if ext.get("uri") == _DECORATIVE_EXT_URI:
+            return
+    ext_xml = (
+        f'<a:ext {nsdecls("a")} uri="{_DECORATIVE_EXT_URI}">'
+        f'<adec:decorative xmlns:adec="{_DECORATIVE_NS}" val="1"/>'
+        f"</a:ext>"
+    )
+    ext_lst.append(parse_xml(ext_xml))
+
+
+def _aplicar_bullet_nativo(paragraph, *, nivel: int = 0, fonte: str = "Arial") -> None:
+    """Aplica lista real do PowerPoint via <a:buChar> em vez de caractere digitado no texto."""
+    p_pr = paragraph._p.get_or_add_pPr()
+    for tag in ("a:buNone", "a:buChar", "a:buAutoNum", "a:buFont"):
+        existente = p_pr.find(qn(tag))
+        if existente is not None:
+            p_pr.remove(existente)
+    mar_l = 457200 if nivel >= 1 else 228600
+    indent = -228600
+    p_pr.set("marL", str(mar_l))
+    p_pr.set("indent", str(indent))
+    char = "◦" if nivel >= 1 else "•"
+    p_pr.append(parse_xml(f'<a:buFont {nsdecls("a")} typeface="{fonte}"/>'))
+    p_pr.append(parse_xml(f'<a:buChar {nsdecls("a")} char="{char}"/>'))
+
+
+def _eh_decorativo(shape) -> bool:
+    """Retorna True se o shape estiver marcado com adec:decorative val='1'."""
+    dec_tag = f"{{{_DECORATIVE_NS}}}decorative"
+    for ext in shape._element.findall(".//" + qn("a:ext")):
+        if ext.get("uri") == _DECORATIVE_EXT_URI:
+            dec = ext.find(dec_tag)
+            if dec is not None and dec.get("val") == "1":
+                return True
+    return False
+
+
+def _reordenar_sp_tree(
+    slide,
+    *,
+    titulo=None,
+    corpo=None,
+    imagens: list | None = None,
+    rodape=None,
+) -> None:
+    """Reordena os shapes no spTree para ordem de leitura: título → corpo → imagem → rodapé.
+
+    Shapes decorativos (barras, cards, linhas, fundo) ficam primeiro no spTree para
+    permanecerem atrás do conteúdo visualmente e serem ignorados por leitores de tela.
+    """
+    sp_tree = slide.shapes._spTree
+    tags_header = {qn("p:nvGrpSpPr"), qn("p:grpSpPr")}
+
+    decorativos_els = [sh._element for sh in slide.shapes if _eh_decorativo(sh)]
+    vistos: set[int] = {id(el) for el in decorativos_els}
+
+    ordenados: list = list(decorativos_els)
+
+    def _adicionar(sh) -> None:
+        if sh is None:
+            return
+        el = sh._element
+        if id(el) not in vistos:
+            vistos.add(id(el))
+            ordenados.append(el)
+
+    _adicionar(titulo)
+    if isinstance(corpo, (list, tuple)):
+        for c in corpo:
+            _adicionar(c)
+    else:
+        _adicionar(corpo)
+
+    for img in imagens or []:
+        _adicionar(img)
+
+    # Qualquer outro shape não decorativo restante (ex.: subtítulo/etiqueta) vai antes do rodapé
+    rodape_el_id = id(rodape._element) if rodape is not None else None
+    for child in list(sp_tree):
+        if child.tag in tags_header:
+            continue
+        if id(child) not in vistos and id(child) != rodape_el_id:
+            vistos.add(id(child))
+            ordenados.append(child)
+
+    _adicionar(rodape)
+
+    for el in ordenados:
+        if el.getparent() is sp_tree:
+            sp_tree.remove(el)
+            sp_tree.append(el)
+
+
+def _definir_idioma_runs(slide, lang: str = "pt-BR") -> None:
+    """Garante lang='pt-BR' em todos os runs (<a:rPr>) do slide e das notas."""
+    def _aplicar_em_tf(tf) -> None:
+        for p in tf.paragraphs:
+            for r in p.runs:
+                r_pr = r._r.get_or_add_rPr()
+                r_pr.set("lang", lang)
+            end_rpr = p._p.find(qn("a:endParaRPr"))
+            if end_rpr is not None:
+                end_rpr.set("lang", lang)
+
+    for sh in slide.shapes:
+        if sh.has_text_frame:
+            _aplicar_em_tf(sh.text_frame)
+    if slide.has_notes_slide:
+        _aplicar_em_tf(slide.notes_slide.notes_text_frame)
+
+
+def _preencher_core_properties(
+    prs: Presentation,
+    *,
+    title: str,
+    subject: str = "",
+    author: str = "",
+    language: str = "pt-BR",
+) -> None:
+    """Preenche os metadados acessíveis do pacote PPTX (core_properties)."""
+    props = prs.core_properties
+    props.title = (title or "Apresentação Atualizada").strip()
+    props.subject = (subject or "Material didático acessível — PUCPR").strip()
+    props.author = (author or "Docente PUCPR").strip()
+    props.language = language
+
+
+_REF_URL_RE = re.compile(
+    r"^(?P<titulo>.+?)\s+[—\-–]\s+(?P<url>https?://\S+?)(?:\s+\((?P<slides>slides?\s+[^)]+)\))?\s*$"
+)
 
 
 def _rgb(cor: tuple[int, int, int]) -> RGBColor:
@@ -66,11 +225,58 @@ def _aplicar_fundo(slide, tema: TemaSlide) -> None:
     preenchimento.fore_color.rgb = _rgb(tema.cor_fundo)
 
 
-def _inserir_logo(slide, tema: TemaSlide, *, left, top, height) -> None:
+def _inserir_logo(slide, tema: TemaSlide, *, left, top, height):
     logo = _obter_logo_pucpr(tema)
     if logo:
         pic = slide.shapes.add_picture(str(logo), left, top, height=height)
         pic._element._nvXxPr.cNvPr.set("descr", "Logo institucional da PUCPR")
+        return pic
+    return None
+
+
+def _obter_layout_titulo(prs: Presentation):
+    """Retorna o layout 'Title Only' (apenas placeholder <p:ph type='title'/>), com fallback seguro."""
+    for layout in prs.slide_layouts:
+        if (layout.name or "").strip().lower() == "title only":
+            return layout
+    if len(prs.slide_layouts) > 5:
+        candidato = prs.slide_layouts[5]
+        if any(
+            getattr(ph.placeholder_format, "type", None) == PP_PLACEHOLDER.TITLE
+            for ph in candidato.placeholders
+        ):
+            return candidato
+    for layout in prs.slide_layouts:
+        tipos = [getattr(ph.placeholder_format, "type", None) for ph in layout.placeholders]
+        if PP_PLACEHOLDER.TITLE in tipos and PP_PLACEHOLDER.BODY not in tipos and PP_PLACEHOLDER.OBJECT not in tipos:
+            return layout
+    return prs.slide_layouts[6] if len(prs.slide_layouts) > 6 else prs.slide_layouts[0]
+
+
+def _criar_slide_com_titulo(prs: Presentation):
+    """Cria um slide usando layout com placeholder real de título (<p:ph type='title'/>)."""
+    return prs.slides.add_slide(_obter_layout_titulo(prs))
+
+
+def _configurar_placeholder_titulo(slide, left, top, width, height):
+    """Posiciona e retorna o placeholder real de título (<p:ph type='title'/>) do slide.
+
+    Caso o layout herdado não possua placeholder de título, cria uma caixa de texto e
+    injeta <p:ph type='title'/> em <p:nvPr> para que leitores de tela e o Verificador
+    de Acessibilidade do PowerPoint reconheçam o título do slide.
+    """
+    titulo_shape = slide.shapes.title
+    if titulo_shape is None:
+        titulo_shape = slide.shapes.add_textbox(left, top, width, height)
+        nv_pr = titulo_shape._element.nvSpPr.nvPr
+        if nv_pr.find(qn("p:ph")) is None:
+            nv_pr.append(parse_xml(f'<p:ph {nsdecls("p")} type="title"/>'))
+    else:
+        titulo_shape.left = left
+        titulo_shape.top = top
+        titulo_shape.width = width
+        titulo_shape.height = height
+    return titulo_shape
 
 
 def _adicionar_capa(
@@ -83,7 +289,7 @@ def _adicionar_capa(
     nome_professor: str = "",
     turma_codigo: str = "",
 ) -> None:
-    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide = _criar_slide_com_titulo(prs)
     _aplicar_fundo(slide, tema)
 
     # Faixa lateral institucional
@@ -93,6 +299,7 @@ def _adicionar_capa(
     faixa.fill.solid()
     faixa.fill.fore_color.rgb = _rgb(tema.cor_destaque)
     faixa.line.fill.background()
+    _marcar_decorativo(faixa)
 
     # Filete dourado decorativo
     filete = slide.shapes.add_shape(
@@ -101,11 +308,13 @@ def _adicionar_capa(
     filete.fill.solid()
     filete.fill.fore_color.rgb = RGBColor(184, 138, 30) if tema.id == "academico_pucpr" else _rgb(tema.cor_borda)
     filete.line.fill.background()
+    _marcar_decorativo(filete)
 
     # Logo oficial da PUCPR no topo direito
-    _inserir_logo(slide, tema, left=Inches(10.35), top=Inches(0.55), height=Inches(0.95))
+    logo_pic = _inserir_logo(slide, tema, left=Inches(10.35), top=Inches(0.55), height=Inches(0.95))
 
     # Nome da matéria + turma no topo esquerdo
+    caixa_mat = None
     etiqueta_materia = " · ".join(p for p in [nome_materia.strip(), turma_codigo.strip()] if p)
     if etiqueta_materia:
         caixa_mat = slide.shapes.add_textbox(Inches(1.2), Inches(1.25), Inches(8.8), Inches(0.5))
@@ -116,8 +325,11 @@ def _adicionar_capa(
         p_mat.font.bold = True
         p_mat.font.color.rgb = _rgb(tema.cor_destaque)
 
-    caixa_titulo = slide.shapes.add_textbox(Inches(1.2), Inches(1.95), Inches(10.8), Inches(2.6))
+    caixa_titulo = _configurar_placeholder_titulo(
+        slide, Inches(1.2), Inches(1.95), Inches(10.8), Inches(2.6)
+    )
     tf_titulo = caixa_titulo.text_frame
+    tf_titulo.clear()
     tf_titulo.word_wrap = True
     p_titulo = tf_titulo.paragraphs[0]
     p_titulo.text = titulo or "Apresentação Atualizada"
@@ -131,6 +343,7 @@ def _adicionar_capa(
     div.fill.solid()
     div.fill.fore_color.rgb = _rgb(tema.cor_destaque)
     div.line.fill.background()
+    _marcar_decorativo(div)
 
     linhas_meta: list[str] = []
     linha_rodape_capa = " · ".join(
@@ -141,6 +354,7 @@ def _adicionar_capa(
     elif subtitulo.strip():
         linhas_meta.append(subtitulo.strip())
 
+    caixa_sub = None
     if linhas_meta:
         caixa_sub = slide.shapes.add_textbox(Inches(1.2), Inches(5.05), Inches(10.8), Inches(1.4))
         tf_sub = caixa_sub.text_frame
@@ -153,6 +367,15 @@ def _adicionar_capa(
             p_sub.font.size = Pt(tema.tamanho_capa_subtitulo if i == 0 else max(16, tema.tamanho_capa_subtitulo - 4))
             p_sub.font.bold = i == 0 and bool(nome_professor.strip())
             p_sub.font.color.rgb = _rgb(tema.cor_texto)
+
+    corpos_capa = [c for c in (caixa_mat, caixa_sub) if c is not None]
+    _reordenar_sp_tree(
+        slide,
+        titulo=caixa_titulo,
+        corpo=corpos_capa,
+        imagens=[logo_pic] if logo_pic is not None else [],
+    )
+    _definir_idioma_runs(slide)
 
 
 def _formatar_lista_slides_ref(nums: list[int]) -> str:
@@ -291,7 +514,7 @@ def _adicionar_imagem_com_alt_text(
     top=Inches(1.85),
     width=Inches(4.75),
     max_height=Inches(4.65),
-) -> None:
+):
     stream, img_w, img_h = _preparar_imagem_para_pptx(imagem_origem)
     max_w_emu = int(width)
     max_h_emu = int(max_height) if max_height is not None else None
@@ -308,13 +531,31 @@ def _adicionar_imagem_com_alt_text(
 
     if alt_text:
         pic._element._nvXxPr.cNvPr.set("descr", alt_text)
+    return pic
 
 
-def _preencher_paragrafos_limpos(tf, itens: list[str], tema: TemaSlide, tamanho_pt: int, cor_rgb: RGBColor) -> None:
-    """Insere tópicos sem marcadores duplicados, aplicando recuo de nível 1 e desativando autofit."""
+def _preencher_paragrafos_limpos(
+    tf,
+    itens: list[str],
+    tema: TemaSlide,
+    tamanho_pt: int,
+    cor_rgb: RGBColor,
+    *,
+    eh_referencias: bool = False,
+    perfil: PerfilWCAG | None = None,
+) -> None:
+    """Insere tópicos como lista real (<a:buChar>), sem marcadores digitados, aplicando recuo e desativando autofit.
+
+    Quando `eh_referencias=True`, referências com URL são inseridas como hyperlink com texto descritivo.
+    """
     tf.clear()
     tf.word_wrap = True
     tf.auto_size = MSO_AUTO_SIZE.NONE
+    piso_pt = perfil.fonte_corpo_min_pt if perfil is not None else FONTE_MINIMA_ABSOLUTA
+    entrelinha = perfil.entrelinha if perfil is not None else 1.2
+    espaco_padrao = perfil.espaco_apos_paragrafo_pt if perfil is not None else 14
+    alinhar_esq = perfil.alinhar_esquerda if perfil is not None else True
+
     idx_p = 0
     for bruto in itens:
         texto, nivel = limpar_marcador_e_nivel(bruto)
@@ -323,13 +564,38 @@ def _preencher_paragrafos_limpos(tf, itens: list[str], tema: TemaSlide, tamanho_
         p = tf.paragraphs[0] if idx_p == 0 else tf.add_paragraph()
         idx_p += 1
         p.level = nivel
-        prefixo = "    ◦  " if nivel == 1 else "•  "
-        p.text = f"{prefixo}{texto}"
-        p.space_after = Pt(12 if nivel == 1 else 14)
-        p.line_spacing = 1.2
-        p.font.name = tema.fonte_corpo
-        p.font.size = Pt(max(FONTE_MINIMA_ABSOLUTA, tamanho_pt - (1 if nivel == 1 else 0)))
-        p.font.color.rgb = cor_rgb
+        if alinhar_esq:
+            p.alignment = PP_ALIGN.LEFT
+        _aplicar_bullet_nativo(p, nivel=nivel, fonte=tema.fonte_corpo)
+        p.space_after = Pt(max(12, espaco_padrao - 2) if nivel == 1 else espaco_padrao)
+        p.line_spacing = entrelinha
+        tam_item = Pt(max(piso_pt, tamanho_pt - (1 if nivel == 1 else 0)))
+
+        m_ref = _REF_URL_RE.match(texto) if eh_referencias else None
+        if m_ref:
+            titulo_ref = m_ref.group("titulo").strip()
+            url_ref = m_ref.group("url").strip()
+            slides_lbl = (m_ref.group("slides") or "").strip()
+
+            run_link = p.add_run()
+            run_link.text = titulo_ref
+            run_link.hyperlink.address = url_ref
+            run_link.font.name = tema.fonte_corpo
+            run_link.font.size = tam_item
+            run_link.font.underline = True
+            run_link.font.color.rgb = _rgb(tema.cor_destaque)
+
+            if slides_lbl:
+                run_suf = p.add_run()
+                run_suf.text = f" ({slides_lbl})"
+                run_suf.font.name = tema.fonte_corpo
+                run_suf.font.size = tam_item
+                run_suf.font.color.rgb = cor_rgb
+        else:
+            p.text = texto
+            p.font.name = tema.fonte_corpo
+            p.font.size = tam_item
+            p.font.color.rgb = cor_rgb
 
 
 def _dimensoes_slide_in(prs: Presentation) -> tuple[float, float]:
@@ -412,13 +678,12 @@ def _clamp_formas_ao_slide(slide, slide_w_in: float, slide_h_in: float) -> None:
         sh.height = max(1, height)
 
 
-def _adicionar_imagem_contain(slide, imagem_bytes: bytes, slide_w_in: float, slide_h_in: float) -> None:
+def _adicionar_imagem_contain(slide, imagem_bytes: bytes, slide_w_in: float, slide_h_in: float):
     """Insere imagem de página/fundo escalada com contain para nunca vazar das bordas do slide."""
     with Image.open(BytesIO(imagem_bytes)) as im:
         iw, ih = im.size
     if iw <= 0 or ih <= 0:
-        slide.shapes.add_picture(BytesIO(imagem_bytes), Inches(0), Inches(0), width=Inches(slide_w_in), height=Inches(slide_h_in))
-        return
+        return slide.shapes.add_picture(BytesIO(imagem_bytes), Inches(0), Inches(0), width=Inches(slide_w_in), height=Inches(slide_h_in))
     ratio_img = iw / ih
     ratio_slide = slide_w_in / slide_h_in
     if abs(ratio_img - ratio_slide) < 0.015:
@@ -434,7 +699,7 @@ def _adicionar_imagem_contain(slide, imagem_bytes: bytes, slide_w_in: float, sli
         w_in = slide_h_in * ratio_img
         left_in = (slide_w_in - w_in) / 2.0
         top_in = 0.0
-    slide.shapes.add_picture(BytesIO(imagem_bytes), Inches(left_in), Inches(top_in), width=Inches(w_in), height=Inches(h_in))
+    return slide.shapes.add_picture(BytesIO(imagem_bytes), Inches(left_in), Inches(top_in), width=Inches(w_in), height=Inches(h_in))
 
 
 def verificar_colisoes_slide(slide, slide_w_in: float, slide_h_in: float) -> list[str]:
@@ -512,6 +777,7 @@ def _adicionar_slide_conteudo(
     tema: TemaSlide,
     *,
     rodape_contexto: str = "",
+    perfil: PerfilWCAG | None = None,
 ) -> int:
     """Adiciona 1 slide de conteúdo (ou múltiplos equilibrados com '(1/2)', '(2/2)').
 
@@ -519,6 +785,7 @@ def _adicionar_slide_conteudo(
     - Ajusta o título para não cruzar a linha decorativa nem o logo.
     - Mantém o rodapé completo (matéria + professor) em todos os slides gerados.
     """
+    perfil_ef = perfil or obter_perfil_wcag(NIVEL_PADRAO)
     slide_w, slide_h = _dimensoes_slide_in(prs)
     margem_x = max(0.45, slide_w * 0.056)
     largura_conteudo = slide_w - 2 * margem_x
@@ -536,15 +803,17 @@ def _adicionar_slide_conteudo(
     imagem_bytes = slide_dados.get("imagem_bytes")
     tem_imagem = bool(imagem_bytes or (imagem_path and Path(str(imagem_path)).is_file()))
 
-    tamanho_tit_req = int(slide_dados.get("tamanho_titulo_pt") or tema.tamanho_titulo)
-    tamanho_corp = int(slide_dados.get("tamanho_corpo_pt") or tema.tamanho_corpo)
+    tamanho_tit_req = max(perfil_ef.fonte_titulo_min_pt, int(slide_dados.get("tamanho_titulo_pt") or tema.tamanho_titulo))
+    tamanho_corp = max(perfil_ef.fonte_corpo_min_pt, int(slide_dados.get("tamanho_corpo_pt") or tema.tamanho_corpo))
 
     # Largura útil do título (deixa espaço livre à direita para o logo institucional)
     logo_larg_reservada = 1.65
     largura_tit_in = max(4.5, largura_conteudo - logo_larg_reservada)
 
     # Pré-calcula se o título precisará de 2 linhas para saber a altura livre do card
-    _, _, _, alt_tit_prev = ajustar_titulo_para_area(titulo_base, largura_tit_in, tamanho_tit_req)
+    _, _, _, alt_tit_prev = ajustar_titulo_para_area(
+        titulo_base, largura_tit_in, tamanho_tit_req, min_pt=perfil_ef.fonte_titulo_min_pt
+    )
     top_tit_in = 0.34
     y_linha_prev = top_tit_in + alt_tit_prev + 0.10
     y_card_prev = y_linha_prev + 0.24
@@ -555,9 +824,20 @@ def _adicionar_slide_conteudo(
     largura_card_sem_img = largura_conteudo
     largura_card_com_img = largura_conteudo * 0.57
     largura_texto_util = (largura_card_com_img if tem_imagem else largura_card_sem_img) - 0.72
+    if perfil_ef.max_chars_linha:
+        largura_max_chars = perfil_ef.max_chars_linha * _largura_media_char_in(tamanho_corp)
+        largura_texto_util = min(largura_texto_util, largura_max_chars)
+
+    eh_slide_refs = bool(slide_dados.get("eh_referencias"))
+    limite_topicos = None if eh_slide_refs else perfil_ef.max_topicos_slide
 
     blocos_itens, tamanho_efetivo = dividir_topicos_equilibrado(
-        itens_todos, largura_texto_util, alt_corpo_util, tamanho_corp
+        itens_todos,
+        largura_texto_util,
+        alt_corpo_util,
+        tamanho_corp,
+        min_pt=perfil_ef.fonte_corpo_min_pt,
+        max_topicos=limite_topicos,
     )
 
     total_partes = len(blocos_itens)
@@ -571,7 +851,7 @@ def _adicionar_slide_conteudo(
         y_card = y_linha + 0.24
         alt_card = max(2.6, y_rodape_in - 0.18 - y_card)
 
-        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        slide = _criar_slide_com_titulo(prs)
         _aplicar_fundo(slide, tema)
 
         topo = slide.shapes.add_shape(
@@ -580,17 +860,25 @@ def _adicionar_slide_conteudo(
         topo.fill.solid()
         topo.fill.fore_color.rgb = _rgb(tema.cor_destaque)
         topo.line.fill.background()
+        _marcar_decorativo(topo)
 
-        _inserir_logo(slide, tema, left=Inches(slide_w - margem_x - 1.15), top=Inches(0.28), height=Inches(0.55))
+        logo_pic = _inserir_logo(slide, tema, left=Inches(slide_w - margem_x - 1.15), top=Inches(0.28), height=Inches(0.55))
 
-        caixa_titulo = slide.shapes.add_textbox(
-            Inches(margem_x), Inches(top_tit_in), Inches(largura_tit_in), Inches(alt_tit_b + 0.06)
+        caixa_titulo = _configurar_placeholder_titulo(
+            slide,
+            Inches(margem_x),
+            Inches(top_tit_in),
+            Inches(largura_tit_in),
+            Inches(alt_tit_b + 0.06),
         )
         tf_titulo = caixa_titulo.text_frame
+        tf_titulo.clear()
         tf_titulo.word_wrap = True
         tf_titulo.margin_top = 0
         tf_titulo.margin_bottom = 0
         p_titulo = tf_titulo.paragraphs[0]
+        if perfil_ef.alinhar_esquerda:
+            p_titulo.alignment = PP_ALIGN.LEFT
         p_titulo.text = tit_b
         p_titulo.font.name = tema.fonte_titulo
         p_titulo.font.size = Pt(tam_tit_b)
@@ -603,6 +891,7 @@ def _adicionar_slide_conteudo(
         linha.fill.solid()
         linha.fill.fore_color.rgb = _rgb(tema.cor_destaque)
         linha.line.fill.background()
+        _marcar_decorativo(linha)
 
         largura_card = largura_card_com_img if usa_img_b else largura_card_sem_img
         card = slide.shapes.add_shape(
@@ -612,23 +901,41 @@ def _adicionar_slide_conteudo(
         card.fill.fore_color.rgb = _cor_card(tema)
         card.line.color.rgb = _rgb(tema.cor_borda)
         card.line.width = Pt(1)
+        _marcar_decorativo(card)
+
+        largura_caixa_corpo = max(2.0, largura_card - 0.70)
+        if perfil_ef.max_chars_linha:
+            largura_max_chars = perfil_ef.max_chars_linha * _largura_media_char_in(tamanho_efetivo)
+            largura_caixa_corpo = min(largura_caixa_corpo, max(2.0, largura_max_chars))
 
         caixa_corpo = slide.shapes.add_textbox(
             Inches(margem_x + 0.35),
             Inches(y_card + 0.24),
-            Inches(max(2.0, largura_card - 0.70)),
+            Inches(largura_caixa_corpo),
             Inches(max(1.8, alt_card - 0.48)),
         )
-        _preencher_paragrafos_limpos(caixa_corpo.text_frame, itens_b, tema, tamanho_efetivo, _rgb(tema.cor_texto))
+        _preencher_paragrafos_limpos(
+            caixa_corpo.text_frame,
+            itens_b,
+            tema,
+            tamanho_efetivo,
+            _rgb(tema.cor_texto),
+            eh_referencias=eh_slide_refs,
+            perfil=perfil_ef,
+        )
 
+        imagens_conteudo = []
         if usa_img_b:
             origem = imagem_bytes if imagem_bytes else Path(str(imagem_path))
             alt_text = str(slide_dados.get("alt_text") or f"Ilustração do slide: {tit_b}")
             img_left = margem_x + largura_card + 0.30
             img_w = max(2.2, slide_w - margem_x - img_left)
-            _adicionar_imagem_com_alt_text(
+            img_pic = _adicionar_imagem_com_alt_text(
                 slide, origem, alt_text, left=Inches(img_left), top=Inches(y_card), width=Inches(img_w)
             )
+            imagens_conteudo.append(img_pic)
+        if logo_pic is not None:
+            imagens_conteudo.append(logo_pic)
 
         rodape = slide.shapes.add_textbox(Inches(margem_x), Inches(y_rodape_in), Inches(largura_conteudo), Inches(0.36))
         p_rodape = rodape.text_frame.paragraphs[0]
@@ -639,12 +946,22 @@ def _adicionar_slide_conteudo(
         if slide_dados.get("novo_slide"):
             partes_rodape.append("Novo slide (Plano de Ensino)")
         p_rodape.text = " · ".join(partes_rodape)
+        if perfil_ef.alinhar_esquerda:
+            p_rodape.alignment = PP_ALIGN.LEFT
         p_rodape.font.name = tema.fonte_corpo
-        p_rodape.font.size = Pt(tema.tamanho_rodape)
-        p_rodape.font.color.rgb = _rgb(tema.cor_texto) if tema.id == "alto_contraste" else RGBColor(110, 110, 120)
+        p_rodape.font.size = Pt(max(tema.tamanho_rodape, perfil_ef.fonte_rodape_min_pt))
+        p_rodape.font.color.rgb = _rgb(tema.cor_rodape)
 
         _clamp_formas_ao_slide(slide, slide_w, slide_h)
         _aplicar_notas(slide, _formatar_notas(slide_dados))
+        _reordenar_sp_tree(
+            slide,
+            titulo=caixa_titulo,
+            corpo=caixa_corpo,
+            imagens=imagens_conteudo,
+            rodape=rodape,
+        )
+        _definir_idioma_runs(slide)
         criados += 1
 
     return criados
@@ -701,6 +1018,103 @@ def _coletar_referencias_unicas(
     return saida
 
 
+def _adicionar_secoes_pptx(prs: Presentation, secoes: list[tuple[str, list[int]]]) -> None:
+    """Adiciona seções nativas do PowerPoint (<p14:sectionLst>) ao presentation.xml."""
+    secoes_validas = [(nome.strip(), ids) for nome, ids in secoes if nome.strip() and ids]
+    if not secoes_validas:
+        return
+
+    pres_el = prs._element
+    ext_lst = pres_el.find(qn("p:extLst"))
+    if ext_lst is None:
+        ext_lst = parse_xml(f"<p:extLst {nsdecls('p')}/>")
+        pres_el.append(ext_lst)
+
+    # Remove sectionLst anterior se existir
+    for ext in list(ext_lst.findall(qn("p:ext"))):
+        if ext.get("uri") == _SECTION_EXT_URI:
+            ext_lst.remove(ext)
+
+    from xml.sax.saxutils import escape as xml_escape
+
+    blocos_sec = []
+    for nome, sld_ids in secoes_validas:
+        sec_guid = "{" + str(uuid.uuid4()).upper() + "}"
+        itens_id = "".join(f'<p14:sldId id="{int(sid)}"/>' for sid in sld_ids)
+        blocos_sec.append(
+            f'<p14:section name="{xml_escape(nome)}" id="{sec_guid}">'
+            f"<p14:sldIdLst>{itens_id}</p14:sldIdLst>"
+            f"</p14:section>"
+        )
+
+    ext_xml = (
+        f'<p:ext {nsdecls("p")} uri="{_SECTION_EXT_URI}">'
+        f'<p14:sectionLst xmlns:p14="{_P14_NS}">'
+        + "".join(blocos_sec)
+        + "</p14:sectionLst></p:ext>"
+    )
+    ext_lst.append(parse_xml(ext_xml))
+
+
+def _adicionar_slide_divisor_secao(
+    prs: Presentation,
+    titulo_secao: str,
+    tema: TemaSlide,
+    *,
+    subtitulo: str = "",
+) -> int:
+    """Adiciona um slide divisor de seção acessível (usado no nível AAA) e retorna seu slide_id."""
+    slide_w, slide_h = _dimensoes_slide_in(prs)
+    slide = _criar_slide_com_titulo(prs)
+    _aplicar_fundo(slide, tema)
+
+    faixa = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, Inches(0), Inches(0), Inches(0.45), Inches(slide_h)
+    )
+    faixa.fill.solid()
+    faixa.fill.fore_color.rgb = _rgb(tema.cor_destaque)
+    faixa.line.fill.background()
+    _marcar_decorativo(faixa)
+
+    caixa_titulo = _configurar_placeholder_titulo(
+        slide, Inches(1.15), Inches(2.4), Inches(slide_w - 2.3), Inches(1.8)
+    )
+    tf_t = caixa_titulo.text_frame
+    tf_t.clear()
+    tf_t.word_wrap = True
+    p_t = tf_t.paragraphs[0]
+    p_t.alignment = PP_ALIGN.LEFT
+    p_t.text = titulo_secao
+    p_t.font.name = tema.fonte_titulo
+    p_t.font.size = Pt(max(36, tema.tamanho_titulo + 4))
+    p_t.font.bold = True
+    p_t.font.color.rgb = _rgb(tema.cor_titulo)
+
+    linha = slide.shapes.add_shape(
+        MSO_SHAPE.RECTANGLE, Inches(1.15), Inches(4.35), Inches(2.4), Inches(0.08)
+    )
+    linha.fill.solid()
+    linha.fill.fore_color.rgb = _rgb(tema.cor_destaque)
+    linha.line.fill.background()
+    _marcar_decorativo(linha)
+
+    caixa_sub = None
+    if subtitulo.strip():
+        caixa_sub = slide.shapes.add_textbox(Inches(1.15), Inches(4.65), Inches(slide_w - 2.3), Inches(1.0))
+        tf_s = caixa_sub.text_frame
+        tf_s.word_wrap = True
+        p_s = tf_s.paragraphs[0]
+        p_s.alignment = PP_ALIGN.LEFT
+        p_s.text = subtitulo.strip()
+        p_s.font.name = tema.fonte_corpo
+        p_s.font.size = Pt(max(20, tema.tamanho_corpo))
+        p_s.font.color.rgb = _rgb(tema.cor_texto)
+
+    _reordenar_sp_tree(slide, titulo=caixa_titulo, corpo=caixa_sub)
+    _definir_idioma_runs(slide)
+    return slide.slide_id
+
+
 def gerar_pptx_bytes(
     slides: list[dict],
     tema_id: str = TEMA_PADRAO,
@@ -711,12 +1125,21 @@ def gerar_pptx_bytes(
     nome_professor: str = "",
     turma_codigo: str = "",
     incluir_slide_referencias: bool = True,
+    nivel_wcag: str = NIVEL_PADRAO,
 ) -> bytes:
-    """Gera um arquivo PPTX em memória nos temas acessíveis e retorna os bytes."""
-    tema = obter_tema(tema_id)
+    """Gera um arquivo PPTX em memória nos temas acessíveis ajustados ao perfil WCAG e retorna os bytes."""
+    perfil = obter_perfil_wcag(nivel_wcag)
+    tema = obter_tema(tema_id, nivel=perfil.nivel)
     prs = Presentation()
     prs.slide_width = SLIDE_LARGURA
     prs.slide_height = SLIDE_ALTURA
+    _preencher_core_properties(
+        prs,
+        title=titulo_apresentacao,
+        subject=nome_materia or subtitulo_apresentacao,
+        author=nome_professor,
+        language="pt-BR",
+    )
 
     _adicionar_capa(
         prs,
@@ -728,20 +1151,58 @@ def gerar_pptx_bytes(
         turma_codigo=turma_codigo,
     )
 
+    secoes_pptx: list[tuple[str, list[int]]] = []
+    if perfil.criar_secoes:
+        secoes_pptx.append(("Abertura", [prs.slides[-1].slide_id]))
+
     slides_ativos = _deduplicar_slides_exportacao(slides)
     total_conteudo = len(slides_ativos) + (1 if incluir_slide_referencias else 0)
     rodape_ctx = " · ".join(
         p for p in [nome_materia.strip(), f"Prof. {nome_professor.strip()}" if nome_professor.strip() else ""] if p
     )
 
+    tem_secao_explicita = any(
+        str(s.get("secao") or s.get("unidade") or "").strip() for s in slides_ativos
+    )
+    secao_atual_nome: str | None = None
+    secao_atual_ids: list[int] = []
+
+    if perfil.criar_secoes and not tem_secao_explicita and slides_ativos:
+        secao_atual_nome = "Conteúdo da Aula"
+        if len(slides_ativos) >= 2:
+            div_id = _adicionar_slide_divisor_secao(
+                prs,
+                secao_atual_nome,
+                tema,
+                subtitulo=nome_materia or titulo_apresentacao,
+            )
+            secao_atual_ids.append(div_id)
+
     num_corrente = 1
     numeros_slides_finais: list[int] = []
     for slide_dados in slides_ativos:
+        if perfil.criar_secoes and tem_secao_explicita:
+            nome_sec = str(slide_dados.get("secao") or slide_dados.get("unidade") or "Conteúdo da Aula").strip()
+            if nome_sec != secao_atual_nome:
+                if secao_atual_nome and secao_atual_ids:
+                    secoes_pptx.append((secao_atual_nome, secao_atual_ids))
+                secao_atual_nome = nome_sec
+                secao_atual_ids = []
+                div_id = _adicionar_slide_divisor_secao(prs, nome_sec, tema)
+                secao_atual_ids.append(div_id)
+
+        antes_count = len(prs.slides)
         numeros_slides_finais.append(num_corrente)
         criados = _adicionar_slide_conteudo(
-            prs, num_corrente, total_conteudo, slide_dados, tema, rodape_contexto=rodape_ctx
+            prs, num_corrente, total_conteudo, slide_dados, tema, rodape_contexto=rodape_ctx, perfil=perfil
         )
+        if perfil.criar_secoes:
+            for sl_novo in list(prs.slides)[antes_count:]:
+                secao_atual_ids.append(sl_novo.slide_id)
         num_corrente += criados
+
+    if perfil.criar_secoes and secao_atual_nome and secao_atual_ids:
+        secoes_pptx.append((secao_atual_nome, secao_atual_ids))
 
     refs_unicas = (
         _coletar_referencias_unicas(slides_ativos, numeros_slides_finais)
@@ -749,6 +1210,10 @@ def gerar_pptx_bytes(
         else []
     )
     if refs_unicas:
+        refs_ids: list[int] = []
+        if perfil.criar_secoes and len(slides_ativos) >= 2:
+            refs_ids.append(_adicionar_slide_divisor_secao(prs, "Referências", tema))
+        antes_refs = len(prs.slides)
         _adicionar_slide_conteudo(
             prs,
             num_corrente,
@@ -756,13 +1221,24 @@ def gerar_pptx_bytes(
             {
                 "titulo": "Referências da Aula",
                 "topicos": refs_unicas,
+                "eh_referencias": True,
                 "notas": "Referências consolidadas automaticamente a partir da Bibliografia do Plano de Ensino e fontes verificadas.",
             },
             tema,
             rodape_contexto=rodape_ctx,
+            perfil=perfil,
         )
+        if perfil.criar_secoes:
+            for sl_r in list(prs.slides)[antes_refs:]:
+                refs_ids.append(sl_r.slide_id)
+            secoes_pptx.append(("Referências", refs_ids))
+
+    if perfil.criar_secoes and secoes_pptx:
+        _adicionar_secoes_pptx(prs, secoes_pptx)
 
     _atualizar_numeracao_rodapes(prs, pular_capa=True)
+    for sl in prs.slides:
+        _definir_idioma_runs(sl)
     buffer = BytesIO()
     prs.save(buffer)
     return buffer.getvalue()
@@ -876,10 +1352,138 @@ def _inserir_slide_continuacao_mesmo_layout(
     _aplicar_notas(novo, notas)
 
 
+def _renderizar_fundo_slide_png(prs: Presentation, slide, *, largura_px: int = 640) -> bytes:
+    """Renderiza fundo e elementos gráficos/imagens do slide (sem texto) para amostragem real de contraste."""
+    slide_w_in, slide_h_in = _dimensoes_slide_in(prs)
+    px_per_in = largura_px / max(0.1, slide_w_in)
+    altura_px = max(1, int(round(slide_h_in * px_per_in)))
+
+    bg_rgb = (255, 255, 255)
+    try:
+        if slide.background.fill.type == 1 and slide.background.fill.fore_color.rgb:
+            c = slide.background.fill.fore_color.rgb
+            bg_rgb = (c[0], c[1], c[2])
+    except Exception:
+        pass
+
+    canvas = Image.new("RGB", (largura_px, altura_px), bg_rgb)
+    draw = ImageDraw.Draw(canvas)
+
+    for sh in slide.shapes:
+        try:
+            x0 = int(round((sh.left / 914400.0) * px_per_in))
+            y0 = int(round((sh.top / 914400.0) * px_per_in))
+            w = max(1, int(round((sh.width / 914400.0) * px_per_in)))
+            h = max(1, int(round((sh.height / 914400.0) * px_per_in)))
+        except Exception:
+            continue
+
+        if sh.shape_type == MSO_SHAPE_TYPE.PICTURE:
+            try:
+                with Image.open(BytesIO(sh.image.blob)).convert("RGBA") as pic:
+                    pic_r = pic.resize((w, h), Image.Resampling.LANCZOS)
+                    canvas.paste(pic_r, (x0, y0), pic_r)
+            except Exception:
+                pass
+            continue
+
+        try:
+            if sh.fill.type == 1 and sh.fill.fore_color.rgb:
+                c = sh.fill.fore_color.rgb
+                draw.rectangle([x0, y0, x0 + w, y0 + h], fill=(c[0], c[1], c[2]))
+        except Exception:
+            pass
+
+    out = BytesIO()
+    canvas.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _corrigir_cores_slide_original(
+    prs: Presentation,
+    slide_ppt,
+    *,
+    nivel_wcag: str = NIVEL_PADRAO,
+    avisos_out: list[str] | None = None,
+) -> None:
+    """Corrige automaticamente cores de texto de baixo contraste no modo Manter design original,
+    reaproveitando `amostrar_cor_e_contraste_regiao`."""
+    slide_w_in, slide_h_in = _dimensoes_slide_in(prs)
+    png_fundo = _renderizar_fundo_slide_png(prs, slide_ppt)
+
+    for sh in slide_ppt.shapes:
+        if not sh.has_text_frame or not sh.text_frame.text.strip():
+            continue
+        try:
+            left_f = max(0.0, min(0.98, (sh.left / 914400.0) / slide_w_in))
+            top_f = max(0.0, min(0.98, (sh.top / 914400.0) / slide_h_in))
+            w_f = max(0.02, min(1.0 - left_f, (sh.width / 914400.0) / slide_w_in))
+            h_f = max(0.02, min(1.0 - top_f, (sh.height / 914400.0) / slide_h_in))
+        except Exception:
+            continue
+
+        eh_titulo = sh == slide_ppt.shapes.title
+        cor_atual = (24, 24, 27)
+        tam_pt: float | None = None
+        negrito = False
+        for p in sh.text_frame.paragraphs:
+            if p.font and p.font.size is not None and tam_pt is None:
+                tam_pt = p.font.size.pt
+            if p.font and p.font.bold:
+                negrito = True
+            try:
+                if p.font and p.font.color and p.font.color.rgb:
+                    c = p.font.color.rgb
+                    cor_atual = (c[0], c[1], c[2])
+                    break
+            except Exception:
+                pass
+            for r in p.runs:
+                if r.font and r.font.size is not None and tam_pt is None:
+                    tam_pt = r.font.size.pt
+                if r.font and r.font.bold:
+                    negrito = True
+                try:
+                    if r.font and r.font.color and r.font.color.rgb:
+                        c = r.font.color.rgb
+                        cor_atual = (c[0], c[1], c[2])
+                        break
+                except Exception:
+                    pass
+
+        texto_grande = eh_titulo or (tam_pt is not None and (tam_pt >= 18.0 or (tam_pt >= 14.0 and negrito)))
+        cor_nova, precisa_fundo, desc = amostrar_cor_e_contraste_regiao(
+            png_fundo,
+            left_f,
+            top_f,
+            w_f,
+            h_f,
+            cor_atual,
+            texto_grande=texto_grande,
+            nivel_wcag=nivel_wcag,
+        )
+        if cor_nova != cor_atual or precisa_fundo:
+            if precisa_fundo:
+                try:
+                    sh.fill.solid()
+                    sh.fill.fore_color.rgb = RGBColor(255, 255, 255)
+                except Exception:
+                    pass
+            for p in sh.text_frame.paragraphs:
+                p.font.color.rgb = _rgb(cor_nova)
+                for r in p.runs:
+                    r.font.color.rgb = _rgb(cor_nova)
+            if desc and avisos_out is not None and desc not in avisos_out:
+                avisos_out.append(desc)
+
+
 def atualizar_pptx_preservando_design_bytes(
     caminho_original: str | Path,
     slides: list[dict],
     avisos_out: list[str] | None = None,
+    *,
+    corrigir_cores: bool = False,
+    nivel_wcag: str = NIVEL_PADRAO,
 ) -> bytes:
     """Altera apenas caixas de texto existentes, mantém slides originais intactos, mapeia por ID
     (`^s(\\d+)$`), insere slides novos na posição da lista e preserva a ordem escolhida pelo professor."""
@@ -936,8 +1540,10 @@ def atualizar_pptx_preservando_design_bytes(
             and (imagem_bytes or (imagem_path and Path(str(imagem_path)).is_file()))
         )
 
-        # Slides mantidos originais sem imagem nova ficam 100% intactos
+        # Slides mantidos originais sem imagem nova ficam 100% intactos (exceto se corrigir_cores=True)
         if decisao == "original" and not tem_img_nova:
+            if corrigir_cores:
+                _corrigir_cores_slide_original(prs, slide_ppt, nivel_wcag=nivel_wcag, avisos_out=avisos_out)
             continue
 
         if decisao == "original" and tem_img_nova:
@@ -946,6 +1552,8 @@ def atualizar_pptx_preservando_design_bytes(
             _adicionar_imagem_com_alt_text(
                 slide_ppt, origem, alt_text, left=Inches(7.75), top=Inches(1.85), width=Inches(4.75), max_height=Inches(4.65)
             )
+            if corrigir_cores:
+                _corrigir_cores_slide_original(prs, slide_ppt, nivel_wcag=nivel_wcag, avisos_out=avisos_out)
             continue
 
         titulo = str(slide_dados.get("titulo") or "")
@@ -1036,6 +1644,9 @@ def atualizar_pptx_preservando_design_bytes(
                 slide_ppt, origem, alt_text, left=Inches(7.75), top=Inches(1.85), width=Inches(4.75), max_height=Inches(4.65)
             )
 
+        if corrigir_cores:
+            _corrigir_cores_slide_original(prs, slide_ppt, nivel_wcag=nivel_wcag, avisos_out=avisos_out)
+
         _aplicar_notas(slide_ppt, _formatar_notas(slide_dados))
 
     # Remove slides originais descartados ou ausentes da lista final
@@ -1114,12 +1725,17 @@ def amostrar_cor_e_contraste_regiao(
     cor_texto_rgb: tuple[int, int, int],
     *,
     texto_grande: bool = False,
+    nivel_wcag: str | None = None,
 ) -> tuple[tuple[int, int, int], bool, str | None]:
-    """Amostra pixels reais do fundo na região do texto e garante contraste WCAG (4.5:1 ou 3:1).
+    """Amostra pixels reais do fundo na região do texto e garante contraste WCAG conforme o nível.
 
     Retorna (cor_texto_final, precisa_fundo_apoio, descricao_ajuste).
     """
-    min_contraste = 3.0 if texto_grande else 4.5
+    if nivel_wcag is not None:
+        perfil = obter_perfil_wcag(nivel_wcag)
+        min_contraste = perfil.contraste_grande if texto_grande else perfil.contraste_normal
+    else:
+        min_contraste = 3.0 if texto_grande else 4.5
     media_bg, desvio = _analisar_variancia_e_cor_regiao(
         png_bytes, left_frac, top_frac, width_frac, height_frac
     )
@@ -1290,6 +1906,13 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
     prs = Presentation()
     prs.slide_width = Inches(slide_w_in)
     prs.slide_height = Inches(slide_h_in)
+    _preencher_core_properties(
+        prs,
+        title=Path(str(caminho_pdf)).stem,
+        subject=nome_materia,
+        author=nome_professor,
+        language="pt-BR",
+    )
 
     slides_unicos = _deduplicar_slides_exportacao(slides)
     total_est = max(1, len(slides_unicos))
@@ -1398,8 +2021,9 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
                 img_left_alt = 8.1 if left_in < 4.5 else 0.55
                 img_box_pdf = (img_left_alt, top_in + 0.15, 4.4, max(2.0, min(4.6, height_in)))
 
-        slide = prs.slides.add_slide(prs.slide_layouts[6])
-        _adicionar_imagem_contain(slide, info["png_limpo"], slide_w_in, slide_h_in)
+        slide = _criar_slide_com_titulo(prs)
+        pic_fundo = _adicionar_imagem_contain(slide, info["png_limpo"], slide_w_in, slide_h_in)
+        _marcar_decorativo(pic_fundo)
 
         # Amostra região do título e do corpo separadamente
         alt_tit_faixa = min(0.95, max(0.55, height_in * 0.28))
@@ -1462,6 +2086,7 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
             painel.fill.solid()
             painel.fill.fore_color.rgb = RGBColor(255, 255, 255)
             painel.line.color.rgb = _rgb(tema.cor_borda)
+            _marcar_decorativo(painel)
             cor_tit = tema.cor_titulo
             cor_corpo = (24, 24, 27)
 
@@ -1491,8 +2116,11 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
 
         tit_parte1 = formatar_titulo_parte(tit_aj, 1, 2) if sobram else tit_aj
 
-        tb_tit = slide.shapes.add_textbox(Inches(left_in), Inches(top_in), Inches(width_in), Inches(alt_tit_in))
+        tb_tit = _configurar_placeholder_titulo(
+            slide, Inches(left_in), Inches(top_in), Inches(width_in), Inches(alt_tit_in)
+        )
         tf_tit = tb_tit.text_frame
+        tf_tit.clear()
         tf_tit.word_wrap = True
         tf_tit.auto_size = MSO_AUTO_SIZE.NONE
         tf_tit.margin_top = 0
@@ -1508,10 +2136,11 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
             Inches(left_in), Inches(top_corpo_in), Inches(width_in), Inches(alt_corpo_in)
         )
         _preencher_paragrafos_limpos(tb_corpo.text_frame, cabem, tema, tam_corpo, _rgb(cor_corpo))
+        imgs_pdf = []
         if img_box_pdf is not None:
             origem = img_bytes_pdf if img_bytes_pdf else Path(str(img_path_pdf))
             alt_text = str(slide_dados.get("alt_text") or f"Ilustração do slide: {titulo}")
-            _adicionar_imagem_com_alt_text(
+            pic_pdf = _adicionar_imagem_com_alt_text(
                 slide,
                 origem,
                 alt_text,
@@ -1520,8 +2149,11 @@ def gerar_pptx_pdf_preservando_fundo_bytes(
                 width=Inches(img_box_pdf[2]),
                 max_height=Inches(img_box_pdf[3]),
             )
+            imgs_pdf.append(pic_pdf)
         _clamp_formas_ao_slide(slide, slide_w_in, slide_h_in)
         _aplicar_notas(slide, _formatar_notas(slide_dados))
+        _reordenar_sp_tree(slide, titulo=tb_tit, corpo=tb_corpo, imagens=imgs_pdf)
+        _definir_idioma_runs(slide)
         num_corrente += 1
 
         if sobram:
