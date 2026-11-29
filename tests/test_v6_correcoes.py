@@ -187,3 +187,55 @@ def test_itens_4_e_5_gerar_apresentacao_assincrona_sem_arquivo_base(monkeypatch)
     assert final is not None
     assert final["progresso_pct"] == 100
     assert final["resultado"]["tem_arquivo_base"] is False
+
+
+def test_exemplo_pronto_preserva_design_original():
+    r_ex = client.get("/api/exemplo")
+    assert r_ex.status_code == 200
+    dados = r_ex.json()
+    deck = dados["decks"][0]
+
+    slides_export = []
+    for s in deck["slides"]:
+        slides_export.append(
+            {
+                "id": s["id"],
+                "decisao": "aprovado",
+                "titulo": s["sugerido"]["titulo"],
+                "topicos": s["sugerido"]["topicos"],
+                "notas": s["sugerido"]["notas"],
+                "fontes": s["fontes"],
+                "alteracoes": s["alteracoes"],
+            }
+        )
+
+    r_exp = client.post(
+        "/api/exportar",
+        json={
+            "sessao_id": dados["sessao_id"],
+            "deck_id": deck["deck_id"],
+            "nome_arquivo": deck["nome_arquivo"],
+            "tema": "pucpr",
+            "preservar_design": True,
+            "slides": slides_export,
+        },
+    )
+    assert r_exp.status_code == 200
+    prs = Presentation(io.BytesIO(r_exp.content))
+    # 4 slides originais preservados + 1 novo slide (s5-novo) = 5 slides (sem capa extra)
+    assert len(prs.slides) == 5
+    # Slide 1 preserva a barra superior azul-marinho do deck original de 2021
+    cores_shapes_s1 = []
+    for sh in prs.slides[0].shapes:
+        try:
+            if sh.fill.type is not None and sh.fill.fore_color.rgb is not None:
+                cores_shapes_s1.append(str(sh.fill.fore_color.rgb))
+        except Exception:
+            pass
+    assert "1C3862" in cores_shapes_s1
+    # Slide 2 recebe conteúdo atualizado do OWASP Top 10
+    textos_s2 = "\n".join(sh.text for sh in prs.slides[1].shapes if sh.has_text_frame)
+    assert "OWASP Top 10 (Atualizado)" in textos_s2
+    # Slide 5 é o novo slide de Governança de IA
+    textos_s5 = "\n".join(sh.text for sh in prs.slides[4].shapes if sh.has_text_frame)
+    assert "Governança de IA" in textos_s5

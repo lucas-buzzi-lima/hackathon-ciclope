@@ -52,6 +52,7 @@ PUBLIC = BASE_DIR / "public"
 SAIDA_DIR = BASE_DIR / "saida"
 LOGO_DIR = BASE_DIR / "logo"
 EXEMPLO_JSON = BASE_DIR / "exemplos" / "resposta_exemplo.json"
+EXEMPLO_PPTX = BASE_DIR / "exemplos" / "Aula04_Seguranca_e_Privacidade_2021.pptx"
 SAIDA_DIR.mkdir(parents=True, exist_ok=True)
 db.inicializar_db()
 
@@ -311,6 +312,8 @@ def _gerar_bytes_deck(
     sessao_dir = SAIDA_DIR / "sessoes" / sessao_id
     orig_pptx = sessao_dir / f"original_{deck_id}.pptx"
     orig_pdf = sessao_dir / f"original_{deck_id}.pdf"
+    if not orig_pptx.is_file() and sessao_id == "demo-pucpr-2026" and deck_id == "deck-1" and EXEMPLO_PPTX.is_file():
+        orig_pptx = EXEMPLO_PPTX
 
     if preservar_design and orig_pptx.is_file():
         return atualizar_pptx_preservando_design_bytes(orig_pptx, slides_dicts)

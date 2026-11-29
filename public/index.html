@@ -738,17 +738,21 @@
             </div>
           </div>
 
-          <!-- Ações de Download (1 primária + 2 secundárias/terciárias) -->
-          <div class="pt-6 border-t border-zinc-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <!-- Ações de Download e Prévia -->
+          <div class="pt-6 border-t border-zinc-200 flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-3">
             <button id="btn-baixar-pptx" class="flex-1 inline-flex items-center justify-center gap-2 bg-puc-vinho hover:bg-puc-escuro text-white font-semibold py-3 px-5 rounded-xl text-sm transition">
               <i data-lucide="download"></i>
               Baixar apresentação PPTX
             </button>
+            <button id="btn-visualizar-relatorio" type="button" class="inline-flex items-center justify-center gap-2 border border-puc-vinho/40 bg-puc-suave hover:bg-puc-vinho/10 text-puc-vinho font-semibold py-3 px-5 rounded-xl text-sm transition">
+              <i data-lucide="external-link"></i>
+              Visualizar relatório
+            </button>
             <button id="btn-baixar-relatorio-html" class="inline-flex items-center justify-center gap-2 border border-zinc-300 bg-white hover:bg-zinc-50 text-puc-tinta font-semibold py-3 px-5 rounded-xl text-sm transition">
-              Relatório (HTML)
+              Baixar HTML
             </button>
             <button id="btn-baixar-relatorio-md" class="text-sm font-semibold text-puc-tinta hover:text-puc-vinho px-3 py-3 transition">
-              Relatório (MD)
+              Baixar MD
             </button>
           </div>
         </div>
