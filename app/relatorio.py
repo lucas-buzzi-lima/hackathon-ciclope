@@ -87,6 +87,14 @@ def gerar_relatorio_markdown(dados: dict) -> str:
     return "\n".join(linhas).strip() + "\n"
 
 
+def _url_segura_html(url: str) -> str:
+    """Permite apenas URLs http:// ou https:// em links HTML (bloqueia javascript:, data:, etc.)."""
+    u = (url or "").strip()
+    if u.lower().startswith(("http://", "https://")):
+        return u
+    return ""
+
+
 def gerar_relatorio_html(dados: dict) -> str:
     """Gera o Relatório de Curadoria completo em HTML autocontido."""
     titulo = escape(str(dados.get("titulo") or "Relatório de Curadoria — AtualizaAula"))
@@ -115,7 +123,7 @@ def gerar_relatorio_html(dados: dict) -> str:
         for ref in slide.get("referencias") or []:
             if isinstance(ref, dict):
                 r_titulo = escape(str(ref.get("titulo") or ref.get("fonte") or "Fonte"))
-                r_url = str(ref.get("url") or "").strip()
+                r_url = _url_segura_html(str(ref.get("url") or ""))
                 if r_url:
                     refs_html += f"<li><a href='{escape(r_url)}' target='_blank' rel='noopener'>{r_titulo}</a></li>"
                 else:
@@ -149,7 +157,7 @@ def gerar_relatorio_html(dados: dict) -> str:
         for sol in solicitacoes:
             obra = escape(str(sol.get("titulo_obra") or "-"))
             onde = escape(str(sol.get("onde_adquirir") or "-"))
-            url = str(sol.get("url_aquisicao") or "").strip()
+            url = _url_segura_html(str(sol.get("url_aquisicao") or ""))
             just = escape(str(sol.get("justificativa_pedagogica") or "-"))
             link_html = f" (<a href='{escape(url)}' target='_blank' rel='noopener'>link</a>)" if url else ""
             itens_sol += f"<li><strong>{obra}</strong> — {onde}{link_html}<br /><small>{just}</small></li>"

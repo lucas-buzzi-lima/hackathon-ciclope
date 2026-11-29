@@ -126,11 +126,13 @@ class ResultadoLayout:
 
 def _largura_media_char_in(tamanho_pt: int) -> float:
     # Aproximação conservadora para Calibri/Arial evitando corte nas bordas
-    return (tamanho_pt / 72.0) * 0.56
+    pt = max(1, int(tamanho_pt))
+    return (pt / 72.0) * 0.56
 
 
 def _altura_linha_in(tamanho_pt: int, espacamento: float = 1.32) -> float:
-    return (tamanho_pt / 72.0) * espacamento
+    pt = max(1, int(tamanho_pt))
+    return (pt / 72.0) * espacamento
 
 
 def _medir_corpo(topicos: list[str], tamanho_pt: int, largura_in: float) -> tuple[bool, bool, float]:

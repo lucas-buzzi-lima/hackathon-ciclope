@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import threading
 import time
+import unicodedata
 import uuid
 import zipfile
 from pathlib import Path
 
 import pymupdf
+from PIL import Image
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -101,10 +104,16 @@ def _slide_exportacao_para_pptx_dict(slide: SlideExportacao) -> dict:
     imagem_adicionada = bool(slide.ilustracao_url and imagem_local)
     alt_final = slide.ilustracao_alt or ""
     if not imagem_local and slide.imagens_originais:
+        saida_root = SAIDA_DIR.resolve()
         for img in slide.imagens_originais:
-            cand = ilustrador.resolver_caminho_ilustracao(img.url) or (
-                Path(img.caminho) if img.caminho and Path(img.caminho).is_file() else None
-            )
+            cand = ilustrador.resolver_caminho_ilustracao(img.url)
+            if not cand and img.caminho:
+                try:
+                    p_cand = Path(img.caminho).resolve()
+                    if p_cand.is_file() and p_cand.is_relative_to(saida_root):
+                        cand = p_cand
+                except Exception:
+                    cand = None
             if cand and cand.is_file():
                 imagem_local = cand
                 if not alt_final:
@@ -243,8 +252,8 @@ async def analisar(
             plano_str = extrator.extrair_plano_ensino(
                 caminho=plano_path, texto_colado=plano_texto
             )
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(400, f"Erro ao ler Plano de Ensino: {exc}") from exc
     elif plano_texto and plano_texto.strip():
         plano_str = extrator.extrair_plano_ensino(texto_colado=plano_texto)
 
@@ -252,13 +261,18 @@ async def analisar(
     for idx, upload in enumerate(decks, start=1):
         deck_id = f"deck-{idx}"
         nome = Path(upload.filename or f"deck_{idx}.pptx").name
-        ext = Path(nome).suffix.lower() or ".pptx"
+        ext = Path(nome).suffix.lower()
+        if ext not in {".pptx", ".pdf"}:
+            raise HTTPException(400, f"Formato não suportado para '{nome}'. Envie .pptx ou .pdf.")
+        raw = await upload.read()
+        if not raw:
+            raise HTTPException(400, f"Arquivo '{nome}' está vazio.")
         destino = sessao_dir / f"original_{deck_id}{ext}"
-        destino.write_bytes(await upload.read())
+        destino.write_bytes(raw)
         pasta_imgs = sessao_dir / f"imgs_{deck_id}"
         try:
             slides_extraidos = extrator.extrair_slides(destino, pasta_imagens=pasta_imgs)
-        except ValueError as exc:
+        except Exception as exc:
             raise HTTPException(400, f"Erro ao ler '{nome}': {exc}") from exc
         decks_entrada.append((deck_id, nome, slides_extraidos))
 
@@ -395,7 +409,10 @@ def exportar_pptx_contrato(req: ExportarRequest):
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
-    nome_saida = f"{Path(req.nome_arquivo).stem}_atualizado.pptx"
+    stem_bruto = Path(req.nome_arquivo or "apresentacao").stem
+    stem_ascii = unicodedata.normalize("NFKD", stem_bruto).encode("ascii", "ignore").decode("ascii")
+    stem_seguro = re.sub(r"[^A-Za-z0-9._-]+", "_", stem_ascii).strip("._-") or "apresentacao"
+    nome_saida = f"{stem_seguro[:80]}_atualizado.pptx"
     return Response(
         content=conteudo,
         media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -578,13 +595,21 @@ async def upload_imagem_slide(
     ext = Path(imagem.filename or "img.png").suffix.lower()
     if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
         raise HTTPException(400, "Formato inválido. Envie PNG, JPG ou WEBP.")
+    raw = await imagem.read()
+    if not raw:
+        raise HTTPException(400, "Arquivo de imagem vazio.")
+    try:
+        with Image.open(io.BytesIO(raw)) as im_check:
+            im_check.verify()
+    except Exception as exc:
+        raise HTTPException(400, f"Arquivo de imagem inválido ou corrompido: {exc}") from exc
     sessao_segura = ilustrador._slug_seguro(sessao_id)
     slide_seguro = ilustrador._slug_seguro(slide_id)
     pasta = SAIDA_DIR / "sessoes" / sessao_segura
     pasta.mkdir(parents=True, exist_ok=True)
     nome = f"custom_{slide_seguro}_{uuid.uuid4().hex[:6]}{ext}"
     destino = pasta / nome
-    destino.write_bytes(await imagem.read())
+    destino.write_bytes(raw)
     url = f"/saida/sessoes/{sessao_segura}/{nome}"
     return IlustrarResponse(
         slide_id=slide_id,
@@ -632,8 +657,13 @@ class AuthLoginIn(BaseModel):
 
 @app.post("/api/auth/registrar")
 def registrar_professor(req: AuthRegisterIn):
-    if len(req.nome.strip()) < 2 or "@" not in req.email or len(req.senha) < 4:
-        raise HTTPException(400, "Informe nome válido, e-mail e senha com pelo menos 4 caracteres.")
+    email_limpo = (req.email or "").strip()
+    if (
+        len(req.nome.strip()) < 2
+        or not re.fullmatch(r"[^@\s]+@[^@\s]+", email_limpo)
+        or len((req.senha or "").strip()) < 4
+    ):
+        raise HTTPException(400, "Informe nome válido, e-mail válido e senha com pelo menos 4 caracteres.")
     try:
         prof = db.criar_professor(req.nome, req.email, req.senha)
     except ValueError as exc:
@@ -722,8 +752,8 @@ async def salvar_plano_turma(
         tmp.write_bytes(await plano_arquivo.read())
         try:
             texto_final = extrator.extrair_plano_ensino(caminho=tmp, texto_colado=plano_texto)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(400, f"Erro ao ler Plano de Ensino: {exc}") from exc
     else:
         texto_final = extrator.extrair_plano_ensino(texto_colado=plano_texto or "")
         if not nome_plano:
@@ -922,7 +952,10 @@ async def gerar_apresentacao_nova(
         tmp = SAIDA_DIR / "sessoes" / f"plano_novo_{uuid.uuid4().hex[:6]}_{Path(plano_arquivo.filename).name}"
         tmp.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_bytes(await plano_arquivo.read())
-        plano_str = extrator.extrair_plano_ensino(caminho=tmp, texto_colado=plano_texto)
+        try:
+            plano_str = extrator.extrair_plano_ensino(caminho=tmp, texto_colado=plano_texto)
+        except Exception as exc:
+            raise HTTPException(400, f"Erro ao ler Plano de Ensino: {exc}") from exc
     else:
         plano_str = extrator.extrair_plano_ensino(texto_colado=plano_texto or "")
 
@@ -1196,5 +1229,8 @@ def inicio():
 
 if LOGO_DIR.is_dir():
     app.mount("/logo", StaticFiles(directory=LOGO_DIR), name="logo")
-app.mount("/saida", StaticFiles(directory=SAIDA_DIR), name="saida")
+(SAIDA_DIR / "sessoes").mkdir(parents=True, exist_ok=True)
+(SAIDA_DIR / "ilustracoes").mkdir(parents=True, exist_ok=True)
+app.mount("/saida/sessoes", StaticFiles(directory=SAIDA_DIR / "sessoes"), name="saida_sessoes")
+app.mount("/saida/ilustracoes", StaticFiles(directory=SAIDA_DIR / "ilustracoes"), name="saida_ilustracoes")
 app.mount("/", StaticFiles(directory=PUBLIC), name="public")

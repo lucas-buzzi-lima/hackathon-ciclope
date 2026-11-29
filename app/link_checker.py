@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
+import socket
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlparse
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'\]\)]+", re.IGNORECASE)
 _HEADERS = {
@@ -28,10 +31,34 @@ def extrair_urls(textos: list[str]) -> list[str]:
     return urls
 
 
+def _host_eh_interno_ou_privado(host: str) -> bool:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or h in {"localhost", "0.0.0.0"} or h.endswith((".local", ".internal", ".localhost")):
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        return ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(h, None)
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def verificar_url(url: str, timeout: float = 3.5) -> dict:
     """Verifica se uma URL responde com sucesso (2xx/3xx) via HEAD com fallback para GET."""
     if not url.lower().startswith(("http://", "https://")):
         return {"url": url, "ok": False, "status_code": None, "erro": "Esquema inválido"}
+
+    parsed = urlparse(url)
+    if not parsed.hostname or _host_eh_interno_ou_privado(parsed.hostname):
+        return {"url": url, "ok": False, "status_code": None, "erro": "Host interno ou privado bloqueado"}
 
     for metodo in ("HEAD", "GET"):
         req = urllib.request.Request(url, headers=_HEADERS, method=metodo)
